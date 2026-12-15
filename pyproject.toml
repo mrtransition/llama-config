@@ -1,0 +1,26 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "llama-config"
+version = "0.2.0"
+description = "可视化配置 llama.cpp：显式 ctx / q8_0 KV / 单并发 / flash-attn，省内存且可度量"
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "MIT" }
+authors = [{ name = "llama-config contributors" }]
+dependencies = []
+
+[project.optional-dependencies]
+perf = ["psutil>=5.9"]
+dev = ["pytest>=8.0"]
+
+[project.scripts]
+llama-config = "llama_config.__main__:main"
+
+[tool.setuptools.packages.find]
+include = ["llama_config*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
