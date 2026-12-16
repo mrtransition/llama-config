@@ -202,6 +202,25 @@ def gpu_used_mb() -> float:
     return total
 
 
+def driver_version(backend: str) -> str:
+    """记录 GPU 驱动版本，便于基准复现（开发计划 2.3）。"""
+
+    if backend == "CUDA" and shutil.which("nvidia-smi"):
+        out = _run([
+            "nvidia-smi",
+            "--query-gpu=driver_version",
+            "--format=csv,noheader,nounits",
+        ])
+        lines = [line.strip() for line in out.splitlines() if line.strip()]
+        return lines[0] if lines else ""
+    if backend == "ROCm" and shutil.which("rocm-smi"):
+        out = _run(["rocm-smi", "--showdriverversion"])
+        for line in out.splitlines():
+            if "driver" in line.lower():
+                return line.split(":", 1)[-1].strip()
+    return ""
+
+
 class HardwareDetector:
     def detect(self, selected_index: int = 0) -> HardwareProfile:
         gpus = probe_gpus()
@@ -209,6 +228,7 @@ class HardwareDetector:
             ram_gb=round(_total_ram_gb(), 1),
             cpu_cores=os.cpu_count() or 0,
             cpu_name=_cpu_name(),
+            os_name=platform.platform(terse=True),
             detected=True,
         )
         if gpus:
@@ -217,6 +237,7 @@ class HardwareDetector:
             profile.gpu_name = name
             profile.vram_gb = round(vram, 1)
             profile.backend = backend
+            profile.driver = driver_version(backend)
             profile.gpu_count = len(gpus)
             if len(gpus) > 1:
                 profile.notes.append(f"检测到 {len(gpus)} 块 GPU，估算按第 {idx + 1} 块计算。")

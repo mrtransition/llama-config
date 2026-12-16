@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import statistics
 import threading
 import time
 import urllib.error
@@ -161,6 +162,7 @@ class BenchmarkHarness:
         pid: int = 0,
         startup_seconds: float = 0.0,
         progress: Callable[[str], None] | None = None,
+        timeout: float = 300.0,
     ) -> BenchmarkResult:
         prompts = prompts or DEFAULT_PROMPTS
         base_url = base_url or f"http://{config.host}:{config.port}"
@@ -190,7 +192,7 @@ class BenchmarkHarness:
             for index, prompt in enumerate(prompts):
                 if progress:
                     progress(f"基准采集 {index + 1}/{len(prompts)}…")
-                sample = stream_completion(base_url, prompt, max_tokens, config.temp)
+                sample = stream_completion(base_url, prompt, max_tokens, config.temp, timeout=timeout)
                 if sample.error:
                     result.metrics = BenchmarkMetrics(
                         label="mine", error=sample.error,
@@ -399,8 +401,51 @@ class OllamaBaselineRecorder:
         return sample
 
 
-def save_result(result: BenchmarkResult, path: str) -> None:
-    payload = {
+def aggregate_results(results: list[BenchmarkResult], label: str = "mine") -> BenchmarkResult:
+    """合并多次基准，报告均值 / 中位数 / 方差。"""
+
+    if not results:
+        return BenchmarkResult()
+    base = results[0]
+    samples = [sample for result in results for sample in result.samples]
+    merged = BenchmarkResult(
+        config_summary=dict(base.config_summary),
+        model_sha256=base.model_sha256,
+        ollama_version=base.ollama_version,
+        cold_start=base.cold_start,
+        prompts=list(base.prompts),
+        max_tokens=base.max_tokens,
+        samples=samples,
+    )
+    ttft = [s.ttft_ms for s in samples if s.ttft_ms > 0]
+    tps = [s.tokens_per_second for s in samples if s.tokens_per_second > 0]
+    startup = [
+        r.metrics.startup_seconds for r in results if r.metrics.startup_seconds > 0
+    ]
+    merged.metrics = BenchmarkMetrics(
+        label=label,
+        ttft_ms=round(statistics.median(ttft), 2) if ttft else 0.0,
+        tokens_per_second=round(statistics.median(tps), 2) if tps else 0.0,
+        ttft_std_ms=round(statistics.pstdev(ttft), 2) if len(ttft) > 1 else 0.0,
+        tokens_per_second_std=(
+            round(statistics.pstdev(tps), 2) if len(tps) > 1 else 0.0
+        ),
+        gpu_peak_gb=round(max((r.metrics.gpu_peak_gb for r in results), default=0.0), 3),
+        rss_peak_gb=round(max((r.metrics.rss_peak_gb for r in results), default=0.0), 3),
+        startup_seconds=round(statistics.median(startup), 2) if startup else 0.0,
+        generated_tokens=(
+            int(sum(s.generated_tokens for s in samples) / len(samples)) if samples else 0
+        ),
+        prompt_tokens=(
+            int(sum(s.prompt_tokens for s in samples) / len(samples)) if samples else 0
+        ),
+        error=next((r.metrics.error for r in results if r.metrics.error), ""),
+    )
+    return merged
+
+
+def result_to_dict(result: BenchmarkResult) -> dict[str, Any]:
+    return {
         "config_summary": result.config_summary,
         "model_sha256": result.model_sha256,
         "ollama_version": result.ollama_version,
@@ -410,6 +455,10 @@ def save_result(result: BenchmarkResult, path: str) -> None:
         "metrics": result.metrics.__dict__,
         "samples": [s.__dict__ for s in result.samples],
     }
+
+
+def save_result(result: BenchmarkResult, path: str) -> None:
+    payload = result_to_dict(result)
     with open(path, "w", encoding="utf-8") as fh:
         json.dump(payload, fh, ensure_ascii=False, indent=2)
 

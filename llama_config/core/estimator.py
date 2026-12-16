@@ -47,7 +47,23 @@ def kv_factor(cache_type: str) -> float:
     return KV_FACTORS.get((cache_type or "f16").lower(), 1.0)
 
 
+def calibration_factor_from(measured_gb: float, estimated_gb: float) -> float:
+    """由实测峰值 / 静态估算值推导校准系数，并限制在合理区间。"""
+
+    if measured_gb <= 0 or estimated_gb <= 0:
+        return 1.0
+    return min(max(measured_gb / estimated_gb, 0.6), 1.6)
+
+
 class VramEstimator:
+    def __init__(
+        self,
+        calibration_factor: float = 1.0,
+        calibration_samples: int = 0,
+    ):
+        self.calibration_factor = min(max(float(calibration_factor or 1.0), 0.6), 1.6)
+        self.calibration_samples = max(0, int(calibration_samples or 0))
+
     def estimate(
         self,
         model: ModelInfo,
@@ -84,8 +100,19 @@ class VramEstimator:
         weight_gpu = model.weight_gb * ratio
         kv_gpu = kv_total * ratio
         overhead = FLASH_OVERHEAD_GB if flash else NO_FLASH_OVERHEAD_GB
-        gpu_total = weight_gpu + kv_gpu + overhead
+        raw_total = weight_gpu + kv_gpu + overhead
+        gpu_total = raw_total * self.calibration_factor
         cpu_weight = max(0.0, model.weight_gb - weight_gpu)
+
+        # 置信区间：未解析元数据时误差更大；有实测校准样本后收敛。
+        base_error = 0.12 if model.parsed else 0.28
+        error = base_error
+        if self.calibration_samples:
+            error = max(0.06, base_error * (0.7 ** min(self.calibration_samples, 5)))
+        gpu_total_lo = max(0.0, gpu_total * (1.0 - error))
+        gpu_total_hi = gpu_total * (1.0 + error)
+        confidence = (0.72 if model.parsed else 0.4) + min(self.calibration_samples, 5) * 0.04
+        confidence = round(min(confidence, 0.95), 2)
 
         vram = hw.vram_gb
         notes: list[str] = []
@@ -121,6 +148,12 @@ class VramEstimator:
             recommended_lo=lo,
             recommended_hi=hi,
             notes=notes,
+            gpu_total_raw_gb=round(raw_total, 3),
+            gpu_total_lo_gb=round(gpu_total_lo, 3),
+            gpu_total_hi_gb=round(gpu_total_hi, 3),
+            confidence=confidence,
+            calibration_factor=round(self.calibration_factor, 3),
+            calibration_samples=self.calibration_samples,
         )
 
     def _recommend_ngl(
@@ -182,7 +215,7 @@ class VramEstimator:
         layers = model.layers or 1
         ratio = 1.0 if ngl < 0 else min(max(ngl, 0) / layers, 1.0)
         overhead = FLASH_OVERHEAD_GB if flash else NO_FLASH_OVERHEAD_GB
-        free = hw.vram_gb * 0.92 - model.weight_gb * ratio - overhead
+        free = hw.vram_gb * 0.92 / self.calibration_factor - model.weight_gb * ratio - overhead
         per_1k = model.kv_per_1k_gb * kv_factor(ct) * max(parallel, 1) * ratio
         if per_1k <= 0 or free <= 0:
             return 0

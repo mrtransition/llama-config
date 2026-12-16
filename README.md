@@ -1,42 +1,34 @@
-# llama-config v0.2
+# llama-config v0.3
 
-可视化配置 `llama-server`，把 Ollama 默认配置里“替你做了但没显式说出来”的省内存杠杆交到用户手里：
-**显式 ctx、q8_0 KV、单并发、Flash Attention、按需释放**，并用同一套 argv 预览 / 启动，附带显存估算与基准对比。
+`llama-config` 是 llama.cpp / llama-server 的显存与性能优化闭环工具：
+**估算 → 调参 → 基准 → 历史 → 导出**。
+
+不做大而全，只回答一个问题：**在给定 llama.cpp 模型和硬件上，哪组启动参数更省显存或更快，并且被基准验证过？**
 
 ## 功能
 
-- **分层参数界面**：常用 / 进阶 / 专家；KV 精度与并发槽位放在常用层。
-- **GGUF 元数据读取**：纯标准库解析 `block_count`、`context_length`、`embedding_length`、KV heads，解析失败自动进入估算模式。
-- **显存估算**：权重 + KV × 并发 + overhead，输出 `FULL_GPU / HYBRID / OOM` 与推荐 `-ngl` 区间。
-- **省内存策略**：`MemoryPolicyEngine` 根据硬件与模型推荐 q8_0 KV、np=1、flash-attn，必要时压缩 ctx / ngl，并标注质量风险。
-- **启动前校验**：ctx 超上限、KV 量化缺少 flash-attn、Mirostat 覆盖、并发倍增、`--mlock` 冲突等；`danger` 默认阻断，可显式覆盖。
-- **进程管理**：显式启动 / 停止，日志落盘，`terminate → kill`，停止后校验显存 / RSS 是否回到基线。
-- **基准对比**：流式调用 `/completion` 采集 TTFT、tokens/s、显存峰值，可与 Ollama 基线（版本 + digest）对比并保存 JSON 报告。
-- **模型历史**：最近使用的模型自动记录并置顶，重启后恢复上次选择。
-- **服务端口**：进阶参数可改 `--port`，启动前预检占用，运行中锁定，状态栏与基准自动使用该端口。
-- **API 模型名**：自动填 `--alias`（Ollama blob 会从本地 manifests 还原为 `模型名:tag`），三方工具用 `/v1/models` 的 `id` 即可调用。
-- **预设**：TOML schema v1，保存全部字段；原子写入，解析失败保留上一份配置；支持 JSON 导入 / 导出。
+- **CLI 闭环**：`estimate / recommend / benchmark / history / export`，所有命令支持 `--json`。
+- **显存账本**：权重 + KV + compute + overhead 分项估算，输出置信区间、置信度与瓶颈判断。
+- **自动调参 MVP**：网格搜索 + 估算剪枝，候选数 ≤50；子进程隔离、超时、OOM / 启动失败捕获、停止回滚、最终配置稳定性复测。
+- **基准测试**：TTFT、tokens/s、显存峰值、RSS 峰值；支持 warmup、重复 ≥3 次、均值 / 中位数 / 标准差。
+- **SQLite 历史库**：记录硬件指纹、模型指纹、参数、基准结果、llama.cpp 版本与时间；支持按模型 / 硬件查询最佳配置，并反哺估算器校准。
+- **推荐解释**：显存账本、瓶颈、参数取舍、置信度、质量与 OOM 风险。
+- **配置导出**：llama-server 启动参数、shell 脚本、JSON。
+- **Tkinter 薄展示层**：保留原有可视化界面，与 core 解耦。
 
-## 运行
+## 安装与运行
 
 需要 Python 3.11+（Tkinter 随官方安装包提供）。
 
 ```bash
-# 直接运行
-python -m llama_config
-
-# 或安装为命令
 pip install -e .
-llama-config
+
+llama-config            # 启动 Tkinter 界面
+llama-config --check    # 环境自检（无 GUI）
+llama-config --version
 ```
 
-环境自检（无 GUI）：
-
-```bash
-python -m llama_config --check
-```
-
-`llama-server` 需要在 `PATH` 中，或在预设里填写完整 `server-path`。
+`llama-server` 需要在 `PATH` 中，或在参数里用 `--server` 指定完整路径。
 
 ### 可选依赖
 
@@ -44,34 +36,93 @@ python -m llama_config --check
 pip install -e ".[perf]"   # psutil：更准确的进程 RSS 采样
 ```
 
-没有 `psutil` 时，Linux 会回退读取 `/proc/<pid>/status`；Windows 上 RSS 显示为 0，其余功能不受影响。
+## CLI 闭环
+
+```bash
+# 1. 显存账本
+llama-config estimate --model model.gguf --ctx 32768 --ngl 32 --kv q8_0 --json
+
+# 2. 静态推荐 + 解释
+llama-config recommend --model model.gguf --objective min_vram --json
+
+# 3. 自动调参（需要真实 llama-server）
+llama-config recommend --model model.gguf --objective max_tps \
+  --auto --budget 10m --max-candidates 50 --stability-runs 1 --json
+
+# 4. 基准并写入历史库
+llama-config benchmark --model model.gguf --repeat 3 --warmup 1 --out report.json
+llama-config benchmark --model model.gguf --url http://127.0.0.1:8080 --repeat 1 --warmup 0
+
+# 5. 历史库
+llama-config history list --model model.gguf --json
+llama-config history best --model model.gguf --objective max_tps --current-hardware --json
+
+# 6. 导出
+llama-config export --model model.gguf --format llama-server
+llama-config export --model model.gguf --format shell --out run.sh
+llama-config export --model model.gguf --format json
+```
+
+目标：
+
+- `max_tps`：最大化 tokens/s。
+- `min_vram`：最小化显存峰值。
+- `max_ctx_under_vram_limit`：在显存预算内最大化上下文。
+
+`--budget` 支持 `30s` / `10m` / `1h`。自动调参不承诺固定低延迟返回，按预算执行；候选硬上限为 50。
+
+## 数据与隐私
+
+- 默认本地运行，不上传模型、路径、基准或历史数据。
+- 历史库默认位于 `~/.llama-config/history.sqlite3`。
+- 预设位于系统配置目录下的 `llama-config/presets.toml`。
+- 路径参数通过 argv 列表传递给子进程，不经过 shell 拼接，避免命令注入。
+
+## 支持矩阵
+
+| 项目 | 支持情况 |
+|---|---|
+| OS | Windows、Linux、macOS（Python 3.11+） |
+| GPU | NVIDIA CUDA（`nvidia-smi`）、AMD ROCm（`rocm-smi`）、Apple Metal；无 GPU 时按 CPU 估算 |
+| llama.cpp | 通过 `llama-server --version` 记录版本；通过 `--help` 探测参数能力，未知时不做兼容性阻断 |
+| 基准复现 | 历史库记录 OS、GPU 驱动版本、llama.cpp 版本、硬件与模型指纹 |
+| 基准 | 需要可运行的 `llama-server`；无 GPU 的 CI 只跑单测与估算回归 |
+
+未在当前环境验证的组合会在估算 / 推荐中标注为低置信度，并以实测基准为准。
 
 ## 目录结构
 
 ```
 llama_config/
+  cli.py             CLI 闭环入口
   core/
-    config.py       数据模型（LaunchConfig / EstimateResult / ...）
-    gguf.py         GGUF header 解析
-    hardware.py     GPU / RAM / CPU 检测
-    estimator.py    显存估算与 -ngl 推荐
-    policy.py       省内存策略推荐
-    validator.py    参数冲突校验
-    command.py      argv 构建 / 预览
-    presets.py      TOML 预设存储
-    process.py      进程状态机与日志
-    guard.py        启动前预检 / 停止后释放校验
-    benchmark.py    基准采集与 Ollama 基线
-    service.py      组合成 UI 状态
+    config.py        数据模型（LaunchConfig / EstimateResult / ...）
+    gguf.py          GGUF header 解析
+    hardware.py      GPU / RAM / CPU 检测
+    estimator.py     显存估算、置信区间与校准
+    policy.py        省内存策略推荐
+    recommendation.py 推荐解释（账本 / 瓶颈 / 取舍 / 风险）
+    validator.py     参数冲突校验
+    command.py       argv 构建 / 预览
+    export.py        llama-server / shell / JSON 导出
+    optimizer.py     自动调参（搜索 / 剪枝 / 子进程 / 回滚 / 复测）
+    benchmark.py     基准采集、聚合与 Ollama 基线
+    db.py            SQLite 历史库与校准
+    version.py       llama.cpp 版本探测
+    presets.py       TOML 预设存储
+    process.py       进程状态机与日志
+    guard.py         启动前预检 / 停止后释放校验
+    service.py       组合成 UI 状态
   ui/
-    theme.py        暗色主题与控件
-    main_window.py  主窗口
-docs/               方案与原型
-tests/              core 单元测试
+    theme.py         暗色主题与控件
+    main_window.py   主窗口
+docs/                方案、计划与原型
+tests/               core / CLI 单元测试
 ```
 
 ## 文档
 
+- [开发计划](docs/开发计划.md)：v0.1 范围、阶段与验收指标。
 - [实操指南 v0.2](docs/llama-config%20实操指南%20v0.2.md)：安装、选模型、调参、启动、基准与故障排查。
 - [方案 v0.2](docs/llama-config%20方案%20v0.2.md)：目标、指标与模块设计。
 - [交互原型](docs/原型.html)：界面参考。
@@ -82,11 +133,12 @@ tests/              core 单元测试
 python -m unittest discover -s tests -v
 ```
 
-覆盖 GGUF 解析（含损坏文件回退）、显存估算、策略收敛、校验阻断、命令行构建、TOML 预设往返 / 损坏保留、进程状态机、基准对比。
+覆盖 GGUF 解析、显存估算与置信区间、策略收敛、校验阻断、命令行构建、TOML 预设、进程状态机、基准与 SSE 解析、SQLite 历史与校准、自动调参剪枝 / OOM / 回滚 / 稳定性复测、推荐解释、CLI 五个命令与 `--json`。
 
 ## 设计约束
 
 - 质量护栏：q8_0 KV 默认启用；`q4_0` 默认不启用，启用时红色警示。
-- 估算值标注为“建议值”，真实峰值以 `BenchmarkHarness` 实测为准。
-- 预览命令与实际 `Popen` 共用 `CommandBuilder.build_argv`，不存在两套拼接逻辑。
-- 停止后对比启动前基线，GPU 显存/主要 RSS 应回到 ±5%。
+- 估算值标注为“建议值”，真实峰值以 `BenchmarkHarness` 实测为准；历史样本会反哺校准系数。
+- 预览命令、实际 `Popen` 与导出共用 `CommandBuilder.build_argv`，不存在多套拼接逻辑。
+- 自动调参每次试验使用独立子进程，失败或结束后停止进程回滚。
+- 停止后对比启动前基线，GPU 显存 / 主要 RSS 应回到 ±5%。

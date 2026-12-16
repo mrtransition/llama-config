@@ -62,6 +62,8 @@ class HardwareProfile:
     cpu_cores: int = 0
     cpu_name: str = ""
     backend: str = "CPU"
+    driver: str = ""
+    os_name: str = ""
     gpu_count: int = 0
     detected: bool = False
     notes: list[str] = field(default_factory=list)
@@ -180,9 +182,32 @@ class EstimateResult:
     recommended_hi: int = 0
     notes: list[str] = field(default_factory=list)
 
+    # 置信区间与校准（v0.1 显存账本要求可解释、可校准）
+    gpu_total_raw_gb: float = 0.0
+    gpu_total_lo_gb: float = 0.0
+    gpu_total_hi_gb: float = 0.0
+    confidence: float = 0.0
+    calibration_factor: float = 1.0
+    calibration_samples: int = 0
+
     @property
     def fits(self) -> bool:
         return self.status is not FitStatus.OOM
+
+    @property
+    def confidence_label(self) -> str:
+        if self.confidence >= 0.75:
+            return "high"
+        if self.confidence >= 0.5:
+            return "medium"
+        return "low"
+
+    def to_dict(self) -> dict[str, Any]:
+        data = dataclasses.asdict(self)
+        data["status"] = self.status.value
+        data["fits"] = self.fits
+        data["confidence_label"] = self.confidence_label
+        return data
 
 
 @dataclass
@@ -304,6 +329,8 @@ class BenchmarkMetrics:
     startup_seconds: float = 0.0
     generated_tokens: int = 0
     prompt_tokens: int = 0
+    ttft_std_ms: float = 0.0
+    tokens_per_second_std: float = 0.0
     error: str = ""
 
 
