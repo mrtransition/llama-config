@@ -12,6 +12,12 @@ $common = @(
     "--hidden-import", "psutil",
     "--distpath", "dist", "--workpath", "build", "--specpath", "build"
 )
+$paramDoc = Get-ChildItem -LiteralPath (Join-Path $root "docs") -File |
+    Where-Object { $_.Name -like "llama-server*.md" } |
+    Select-Object -First 1
+if ($paramDoc) {
+    $common += @("--add-data", "$($paramDoc.FullName);docs")
+}
 
 python -m PyInstaller @common --windowed --name "llama-config" "packaging/gui_entry.py"
 if (-not $?) { exit 1 }

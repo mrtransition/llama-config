@@ -31,9 +31,20 @@ class Validator:
         add = lambda lvl, code, msg: items.append(CheckItem(lvl, code, msg))
 
         # --- 模型 ---
-        if not config.model_path:
-            add(CheckLevel.DANGER, "model-missing", "尚未选择 GGUF 模型文件。")
-        elif not os.path.isfile(config.model_path):
+        model_entries = [
+            bool(config.model_path.strip()),
+            bool(config.hf_repo.strip()),
+            bool(config.model_url.strip()),
+        ]
+        if not any(model_entries):
+            add(CheckLevel.DANGER, "model-missing", "尚未选择 GGUF 模型文件（-m 或 -hf / --model-url）。")
+        if sum(model_entries) > 1:
+            add(
+                CheckLevel.WARN,
+                "model-entry-conflict",
+                "同时指定了多个模型加载入口（-m / -hf / --model-url），通常只保留一个。",
+            )
+        if config.model_path and not os.path.isfile(config.model_path):
             add(CheckLevel.DANGER, "model-not-found", f"模型文件不存在：{config.model_path}")
         if model.weight_gb <= 0 and config.model_path:
             add(CheckLevel.WARN, "weight-unknown", "无法读取模型体积，显存估算可能不可靠。")
@@ -99,32 +110,49 @@ class Validator:
         elif config.sampling == "dry":
             add(CheckLevel.OK, "dry-sampling", "DRY 采样已启用，将使用 DRY 重复抑制预设。")
 
-        # --- 批处理 / 线程 ---
+        # --- 线程 / 批处理 ---
         if config.batch_size <= 0 or config.ubatch_size <= 0:
-            add(CheckLevel.DANGER, "batch-invalid", "batch / ubatch 必须大于 0。")
+            add(CheckLevel.DANGER, "batch-invalid", "batch / ubatch 必须大于 0")
         elif config.ubatch_size > config.batch_size:
-            add(CheckLevel.WARN, "ubatch-gt-batch", "ubatch 大于 batch，引擎会按 batch 截断。")
+            add(CheckLevel.WARN, "ubatch-gt-batch", "ubatch 大于 batch，引擎会按 batch 截断")
         if config.threads < 0:
-            add(CheckLevel.DANGER, "threads-invalid", "线程数不能为负数。")
+            add(CheckLevel.DANGER, "threads-invalid", "线程数不能为负数")
         elif config.threads > (hw.cpu_cores or 0) > 0:
-            add(CheckLevel.WARN, "threads-over-cores", f"线程数 {config.threads} 超过 CPU 核心数 {hw.cpu_cores}。")
+            add(CheckLevel.WARN, "threads-over-cores", f"线程数 {config.threads} 超过 CPU 核心数 {hw.cpu_cores}")
+        if config.threads_batch < 0:
+            add(CheckLevel.DANGER, "threads-batch-invalid", "--threads-batch 不能为负数")
+        elif config.threads_batch > (hw.cpu_cores or 0) > 0:
+            add(
+                CheckLevel.WARN,
+                "threads-batch-over-cores",
+                f"批处理线程数 {config.threads_batch} 超过 CPU 核心数 {hw.cpu_cores}",
+            )
+
+        # --- 拆分模式 ---
+        if config.split_mode.strip().lower() == "none" and config.tensor_split.strip():
+            add(
+                CheckLevel.WARN,
+                "split-none-tensor",
+                "--split-mode none 时 --tensor-split 基本无效，多卡拆分参数不会按预期生效",
+            )
 
         # --- 内存策略 ---
-        if config.mlock:
+        load_mode = config.effective_load_mode
+        if load_mode in ("mlock", "mmap+mlock"):
             add(
                 CheckLevel.WARN,
                 "mlock-conflict",
-                "--load-mode mlock 会把模型钉在物理 RAM，与省内存目标冲突，可能导致系统换页异常。",
+                "--load-mode 使用 mlock 会把模型钉在物理 RAM，与省内存目标冲突，可能导致系统换页异常",
             )
         if config.no_mmap and config.mlock:
             add(
                 CheckLevel.WARN,
                 "mlock-nommap",
-                "同时禁用 mmap 并锁定内存通常没有必要，新版会合并为 --load-mode mlock。",
+                "同时禁用 mmap 并锁定内存通常没有必要，新版会合并为 --load-mode mlock",
             )
 
         # --- tensor split ---
-        if config.tensor_split.strip():
+        if config.tensor_split.strip() and config.split_mode.strip().lower() != "none":
             ok, msg = self._check_tensor_split(config.tensor_split, hw)
             if not ok:
                 add(CheckLevel.WARN, "tensor-split", msg)
@@ -222,6 +250,34 @@ class Validator:
         flags = ["-m", "--host", "--port", "--ctx-size", "-ngl",
                  "--cache-type-k", "--cache-type-v", "--flash-attn", "-np",
                  "-b", "-ub", "--temp", "--top-p", "--repeat-penalty"]
+        if config.hf_repo.strip():
+            flags.append("-hf")
+        if config.model_url.strip():
+            flags.append("--model-url")
+        if config.alias.strip():
+            flags.append("--alias")
+        if config.api_key.strip():
+            flags.append("--api-key")
+        if config.threads_http >= 0:
+            flags.append("--threads-http")
+        fit = config.fit.strip().lower()
+        if fit and fit != "auto":
+            flags.append("--fit")
+        rope_scaling = config.rope_scaling.strip().lower()
+        if rope_scaling and rope_scaling != "auto":
+            flags.append("--rope-scaling")
+        if config.rope_scale > 0:
+            flags.append("--rope-scale")
+        if config.n_cpu_moe > 0:
+            flags.append("--n-cpu-moe")
+        if config.cpu_moe:
+            flags.append("--cpu-moe")
+        split_mode = config.split_mode.strip().lower()
+        if split_mode and split_mode != "auto":
+            flags.append("--split-mode")
+        if config.main_gpu != 0:
+            flags.append("--main-gpu")
+
         if config.sampling == "mirostat":
             flags += ["--mirostat", "--mirostat-lr", "--mirostat-ent"]
         elif config.sampling == "dry":
@@ -229,18 +285,62 @@ class Validator:
         else:
             flags += ["--top-k"]
         flags += ["--min-p", "--typical", "--presence-penalty", "--frequency-penalty"]
-        if config.no_mmap or config.mlock:
-            if supported_flags is not None and "--load-mode" in supported_flags:
-                flags.append("--load-mode")
-            else:
+        if config.repeat_last_n != 64:
+            flags.append("--repeat-last-n")
+        if config.samplers.strip():
+            flags.append("--samplers")
+        if config.n_predict != -1:
+            flags.append("-n")
+        if config.grammar.strip():
+            flags.append("--grammar")
+        if config.json_schema.strip():
+            flags.append("--json-schema")
+        if config.seed != -1:
+            flags.append("--seed")
+
+        if not config.kv_offload:
+            flags.append("--no-kv-offload")
+        if config.cache_ram != 8192:
+            flags.append("--cache-ram")
+        if config.kv_unified == "on":
+            flags.append("--kv-unified")
+        elif config.kv_unified == "off":
+            flags.append("--no-kv-unified")
+        if config.context_shift:
+            flags.append("--context-shift")
+        if not config.cache_prompt:
+            flags.append("--no-cache-prompt")
+        if not config.cont_batching:
+            flags.append("--no-cont-batching")
+
+        if config.load_mode or config.no_mmap or config.mlock:
+            if supported_flags is not None and "--load-mode" not in supported_flags:
                 if config.no_mmap:
                     flags.append("--no-mmap")
                 if config.mlock:
                     flags.append("--mlock")
+            else:
+                flags.append("--load-mode")
         if config.tensor_split.strip():
             flags.append("--tensor-split")
-        if config.alias.strip():
-            flags.append("--alias")
         if config.threads:
             flags.append("-t")
+        if config.threads_batch:
+            flags.append("--threads-batch")
+        if config.cpu_mask.strip():
+            flags.append("--cpu-mask")
+        if config.cpu_range.strip():
+            flags.append("--cpu-range")
+        if config.spec_type.strip():
+            flags.append("--spec-type")
+        if config.model_draft.strip():
+            flags.append("--model-draft")
+        if config.ngl_draft >= 0:
+            flags.append("--gpu-layers-draft")
+        if config.lora.strip():
+            flags.append("--lora")
+        if config.lora_scaled.strip():
+            flags.append("--lora-scaled")
+        if config.mmproj.strip():
+            flags.append("--mmproj")
         return flags

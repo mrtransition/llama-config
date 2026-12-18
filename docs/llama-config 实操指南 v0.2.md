@@ -1,17 +1,16 @@
-# llama-config v0.5 实操指南
+# llama-config v0.6 实操指南
 
-> 文件名沿用 v0.2，便于已有链接继续访问；内容已更新到 v0.5。
+> 文件名沿用 v0.2，便于已有链接继续访问；内容已更新到 v0.6。
 
 本文档面向第一次使用 `llama-config` 的用户，按“安装 → 估算 → 调参 → 基准 → 审计 → 导出”的顺序给出可照做的步骤，并解释每一步在验证什么。
 
-v0.5 的主要变化：
+v0.6 的主要变化：
 
-- 提供 `estimate / recommend / benchmark / history / audit / export / upgrade` 七个 CLI 命令，全部支持 `--json`。
-- 新增 `upgrade --check / --yes`：检查 llama-server 安装来源与更新，启动失败时诊断模型架构或 GGUF 版本不兼容。
-- 默认服务端口改为 `18080`，减少与常见 8080 服务冲突。
-- 自动调参支持预算、候选上限和稳定性复测，最佳配置写入 SQLite 历史库。
-- 新增可选的 **AI 参数审计**：让本地 OpenAI 兼容端点分析最终参数是否合理。
-- Tkinter 界面继续保留，作为薄展示层；启动失败时可在确认后通过 WinGet 升级 llama-server。
+- 按 llama.cpp 官方参数文档补齐 GUI 参数表：模型加载、MoE / RoPE、采样与生成、KV / 缓存、服务与扩展参数。
+- 每个参数都有悬停说明；点击 `?` 可打开完整参数文档并定位到对应参数。
+- 新增 `-hf` / `--model-url`、`--load-mode`、`--fit`、`--n-cpu-moe` / `--cpu-moe`、`--rope-scaling`、`--dry-multiplier`、`--samplers`、`--grammar`、`--json-schema`、`--cache-ram`、LoRA / mmproj 等参数支持。
+- 命令生成、预设读写与校验逻辑同步扩展，打包产物内置完整参数文档。
+- 继续保留 v0.5 的升级诊断、AI 审计、默认端口 `18080` 与 CLI 闭环能力。
 
 > 核心目标：在**同一 GGUF、同一硬件、同一上下文**下，通过显式 ctx、q8_0 KV、单并发、Flash Attention、按需启停，让 `llama-server` 的峰值显存更低或可控，同时吞吐 / TTFT 不明显劣化。
 

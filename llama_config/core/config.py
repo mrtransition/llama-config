@@ -97,6 +97,7 @@ class LaunchConfig:
     cache_type_k: str = "q8_0"
     cache_type_v: str = "q8_0"
     flash_attn: bool = True
+    flash_attn_mode: str = ""  # "" = 由 flash_attn 推导；on | off | auto
     parallel: int = 1
     temp: float = 0.70
     top_p: float = 0.95
@@ -105,20 +106,62 @@ class LaunchConfig:
     # 进阶层
     sampling: str = "default"  # default | mirostat | dry
     threads: int = 0  # 0 = llama.cpp 自动
+    threads_batch: int = 0  # 0 = 与 threads 相同
     batch_size: int = 2048
     ubatch_size: int = 512
+    cpu_mask: str = ""
+    cpu_range: str = ""
 
-    # 专家层
+    # 专家层：模型加载与设备
+    hf_repo: str = ""
+    model_url: str = ""
+    load_mode: str = ""  # "" = auto / 兼容旧 no_mmap+mlock；mmap | none | mlock | mmap+mlock | dio
+    fit: str = ""  # "" = auto；on | off
+    split_mode: str = ""  # "" = auto；none | layer | row | tensor
+    main_gpu: int = 0
+    n_cpu_moe: int = 0
+    cpu_moe: bool = False
+    rope_scaling: str = ""  # "" = auto；none | linear | yarn
+    rope_scale: float = 0.0
+
+    # 专家层：采样与生成
     top_k: int = 40
     min_p: float = 0.05
     typical: float = 1.0
     presence_penalty: float = 0.0
     frequency_penalty: float = 0.0
+    repeat_last_n: int = 64
+    mirostat_version: int = 2
     mirostat_lr: float = 0.1
     mirostat_ent: float = 5.0
+    dry_multiplier: float = 0.8
+    dry_base: float = 1.75
+    samplers: str = ""
+    n_predict: int = -1
+    grammar: str = ""
+    json_schema: str = ""
+    seed: int = -1
+
+    # 专家层：上下文 / KV / 缓存
     tensor_split: str = ""
+    kv_offload: bool = True
+    cache_ram: int = 8192
+    kv_unified: str = ""  # "" = default；on | off
+    cache_prompt: bool = True
+    context_shift: bool = False
+
+    # 专家层：服务与扩展
     no_mmap: bool = False
     mlock: bool = False
+    api_key: str = ""
+    threads_http: int = -1
+    cont_batching: bool = True
+    spec_type: str = ""
+    model_draft: str = ""
+    ngl_draft: int = -1
+    lora: str = ""
+    lora_scaled: str = ""
+    mmproj: str = ""
 
     # 服务
     server_path: str = "llama-server"
@@ -145,9 +188,11 @@ class LaunchConfig:
         }.get(self.sampling, self.sampling)
 
     @property
-    def load_mode(self) -> str:
-        """把旧版 `--no-mmap` / `--mlock` 映射到新版 `--load-mode`。"""
+    def effective_load_mode(self) -> str:
+        """把显式 load_mode 与旧版 `--no-mmap` / `--mlock` 统一成新版值。"""
 
+        if self.load_mode:
+            return self.load_mode
         if self.no_mmap and self.mlock:
             return "mlock"
         if self.no_mmap:
@@ -155,6 +200,10 @@ class LaunchConfig:
         if self.mlock:
             return "mmap+mlock"
         return "auto"
+
+    @property
+    def has_load_override(self) -> bool:
+        return bool(self.load_mode or self.no_mmap or self.mlock)
 
 
 # ---------------------------------------------------------------------------

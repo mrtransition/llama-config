@@ -401,6 +401,62 @@ class CommandTests(unittest.TestCase):
         argv = CommandBuilder().build_argv(base_config(alias="  "))
         self.assertNotIn("--alias", argv)
 
+    def test_documented_missing_flags_are_emitted(self):
+        cfg = base_config(
+            hf_repo="org/model", model_url="https://example.com/m.gguf",
+            api_key="k1,k2", threads_http=2, threads_batch=4,
+            cpu_mask="ff", cpu_range="0-7", fit="on",
+            rope_scaling="yarn", rope_scale=2.0, n_cpu_moe=4, cpu_moe=True,
+            split_mode="row", main_gpu=1, load_mode="dio", tensor_split="0.5,0.5",
+            flash_attn_mode="auto", sampling="dry", dry_multiplier=0.9,
+            dry_base=1.8, repeat_last_n=32, samplers="top_k;top_p",
+            n_predict=128, grammar="root ::= \"a\"", json_schema='{"type":"object"}',
+            seed=42, kv_offload=False, cache_ram=4096, kv_unified="on",
+            cache_prompt=False, context_shift=True, cont_batching=False,
+            spec_type="draft-simple", model_draft="draft.gguf", ngl_draft=12,
+            lora="a.gguf,b.gguf", lora_scaled="c.gguf:0.5", mmproj="mm.gguf",
+        )
+        argv = CommandBuilder().build_argv(cfg)
+        text = " ".join(argv)
+        for token in (
+            "-hf org/model", "--model-url https://example.com/m.gguf",
+            "--api-key k1,k2", "--threads-http 2", "--threads-batch 4",
+            "--cpu-mask ff", "--cpu-range 0-7", "--fit on",
+            "--rope-scaling yarn", "--rope-scale 2", "--n-cpu-moe 4",
+            "--cpu-moe", "--split-mode row", "--main-gpu 1", "--load-mode dio",
+            "--flash-attn auto", "--dry-multiplier 0.9", "--dry-base 1.8",
+            "--repeat-last-n 32", "--samplers top_k;top_p", "-n 128",
+            "--grammar root ::= \"a\"", "--json-schema {\"type\":\"object\"}",
+            "--seed 42", "--no-kv-offload", "--cache-ram 4096",
+            "--kv-unified", "--no-cache-prompt", "--context-shift",
+            "--no-cont-batching", "--spec-type draft-simple",
+            "--model-draft draft.gguf", "--gpu-layers-draft 12",
+            "--lora a.gguf,b.gguf", "--lora-scaled c.gguf:0.5",
+            "--mmproj mm.gguf",
+        ):
+            self.assertIn(token, text)
+
+    def test_mirostat_version_is_configurable(self):
+        argv = CommandBuilder().build_argv(
+            base_config(sampling="mirostat", mirostat_version=1)
+        )
+        idx = argv.index("--mirostat")
+        self.assertEqual(argv[idx + 1], "1")
+
+    def test_new_optional_defaults_are_omitted(self):
+        argv = CommandBuilder().build_argv(base_config())
+        for flag in (
+            "-hf", "--model-url", "--fit", "--rope-scaling", "--rope-scale",
+            "--n-cpu-moe", "--cpu-moe", "--split-mode", "--main-gpu",
+            "--load-mode", "--repeat-last-n", "--samplers", "-n", "--grammar",
+            "--json-schema", "--seed", "--no-kv-offload", "--cache-ram",
+            "--kv-unified", "--no-kv-unified", "--context-shift",
+            "--no-cache-prompt", "--no-cont-batching", "--threads-batch",
+            "--cpu-mask", "--cpu-range", "--spec-type", "--model-draft",
+            "--gpu-layers-draft", "--lora", "--lora-scaled", "--mmproj",
+        ):
+            self.assertNotIn(flag, argv, flag)
+
 
 class ModelHistoryTests(unittest.TestCase):
     def test_mru_order_limit_and_persistence(self):
@@ -534,6 +590,49 @@ class PresetTests(unittest.TestCase):
         self.assertAlmostEqual(loaded.mirostat_lr, 0.2)
         self.assertEqual(loaded.alias, "my-model:q4")
         self.assertEqual(loaded.port, 9090)
+
+    def test_roundtrip_expanded_parameters(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = PresetStore(Path(tmp) / "presets.toml")
+            cfg = base_config(
+                flash_attn_mode="auto", threads_batch=4, cpu_mask="ff",
+                cpu_range="0-7", hf_repo="org/model", model_url="https://x/m.gguf",
+                load_mode="dio", fit="on", split_mode="row", main_gpu=1,
+                n_cpu_moe=4, cpu_moe=True, rope_scaling="yarn", rope_scale=2.0,
+                repeat_last_n=32, mirostat_version=1, dry_multiplier=0.9,
+                dry_base=1.8, samplers="top_k;top_p", n_predict=128,
+                grammar="root ::= \"a\"", json_schema='{"type":"object"}',
+                seed=42, kv_offload=False, cache_ram=4096, kv_unified="on",
+                cache_prompt=False, context_shift=True, api_key="k1,k2",
+                threads_http=2, cont_batching=False, spec_type="draft-simple",
+                model_draft="draft.gguf", ngl_draft=12, lora="a.gguf",
+                lora_scaled="c.gguf:0.5", mmproj="mm.gguf",
+            )
+            store.upsert("model-x", "expanded", cfg)
+            reloaded = PresetStore(Path(tmp) / "presets.toml")
+            loaded = reloaded.load()[0].config
+        self.assertEqual(loaded.flash_attn_mode, "auto")
+        self.assertEqual(loaded.threads_batch, 4)
+        self.assertEqual(loaded.cpu_mask, "ff")
+        self.assertEqual(loaded.hf_repo, "org/model")
+        self.assertEqual(loaded.load_mode, "dio")
+        self.assertEqual(loaded.fit, "on")
+        self.assertEqual(loaded.split_mode, "row")
+        self.assertTrue(loaded.cpu_moe)
+        self.assertEqual(loaded.mirostat_version, 1)
+        self.assertAlmostEqual(loaded.dry_multiplier, 0.9)
+        self.assertEqual(loaded.samplers, "top_k;top_p")
+        self.assertEqual(loaded.n_predict, 128)
+        self.assertEqual(loaded.seed, 42)
+        self.assertFalse(loaded.kv_offload)
+        self.assertEqual(loaded.cache_ram, 4096)
+        self.assertEqual(loaded.kv_unified, "on")
+        self.assertEqual(loaded.api_key, "k1,k2")
+        self.assertEqual(loaded.threads_http, 2)
+        self.assertFalse(loaded.cont_batching)
+        self.assertEqual(loaded.spec_type, "draft-simple")
+        self.assertEqual(loaded.ngl_draft, 12)
+        self.assertEqual(loaded.mmproj, "mm.gguf")
 
     def test_corrupt_file_keeps_previous(self):
         with tempfile.TemporaryDirectory() as tmp:

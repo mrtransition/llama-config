@@ -1,12 +1,14 @@
-"""主窗口：llama-config v0.5 的可视化配置界面。"""
+"""主窗口：llama-config v0.6 的可视化配置界面。"""
 
 from __future__ import annotations
 
 import os
 import queue
+import sys
 import threading
 import time
 import tkinter as tk
+from pathlib import Path
 from tkinter import filedialog, messagebox, simpledialog, ttk
 
 from ..core.benchmark import load_result, save_result
@@ -79,6 +81,267 @@ METRIC_HELP_SECTIONS = [
     ]),
 ]
 
+PARAM_DOC_FILENAME = "llama-server 参数.md"
+
+PARAM_TIPS = {
+    "model_path": (
+        "对应 -m / --model：GGUF 模型路径。路径不存在或写错会直接启动失败；"
+        "与 -hf、--model-url 是不同加载入口，一般不要同时混用。"
+    ),
+    "hf_repo": (
+        "对应 -hf / --hf-repo：从 Hugging Face 仓库加载模型（user/model[:quant]）。"
+        "与 -m、--model-url 是并列加载入口，不要混用；本工具的体积估算主要针对本地 -m 文件。"
+    ),
+    "model_url": (
+        "对应 -mu / --model-url：从 URL 加载模型。与 -m、-hf 是不同加载入口，"
+        "一般不同时混用覆盖；路径/网络错误会导致启动失败。"
+    ),
+    "ctx_size": (
+        "对应 -c / --ctx-size：上下文窗口 token 数，0 = 使用模型原生上限。"
+        "调低省 KV 内存、可提高并发，但长对话会被截断；调高保留更长记忆，"
+        "但 KV 缓存占用暴涨，并与 -np、KV 精度共同决定最大并发。"
+        "可用 --rope-scaling / --rope-scale 扩展上下文；模型不支持超长外推时硬拉大 ctx 会掉质量；"
+        "--fit on 在内存紧张时会自动压低它。"
+    ),
+    "ngl": (
+        "对应 -ngl / --n-gpu-layers / --gpu-layers：放到 VRAM 的 transformer 层数，"
+        "可填数值、auto 或 all。调低/0 → 更多层走 CPU，更慢但省显存；调高/all → 尽量放 GPU，"
+        "速度高但容易爆 VRAM。显存不够时配 --fit on 自动下调；与 --split-mode、--tensor-split "
+        "一起做多卡分摊；MoE 模型可用 --n-cpu-moe / --cpu-moe 把专家留在 CPU，与 ngl 互补；"
+        "draft 模型用 -ngld / --gpu-layers-draft 独立控制。"
+    ),
+    "kv": (
+        "对应 -ctk / --cache-type-k 与 -ctv / --cache-type-v：KV cache 存储类型（f16、q8_0、q4_0 等）。"
+        "高精度（f16/bf16）质量更好、内存更大；量化 KV 省显存/内存，代价是轻微质量下降，"
+        "部分低精度要求 Flash Attention。某些后端 / Flash Attention 组合不支持全部 cache type，"
+        "可用 -fa on/off/auto 影响。当前控件会同时设置 K / V 两路精度。"
+    ),
+    "flash_attn": (
+        "对应 -fa / --flash-attn（on / off / auto）：开启更快、KV 内存更友好；关闭用于兼容更老"
+        "或不支持的后端；auto 交给引擎判断。不是所有 cache type、GPU 后端都兼容 Flash Attention，"
+        "量化 KV 通常以它为前提。"
+    ),
+    "parallel": (
+        "对应 -np / --parallel：并发 slot 数量（-1 自动）。调低 → 同时只能少量请求排队；"
+        "调高 → 支持更多用户，但总 KV 内存需求成倍上升，容易与 ctx-size、KV 精度产生资源冲突。"
+        "可与 --cont-batching 配合提升利用率，但更长的批处理不等于更高的 np。"
+    ),
+    "temp": (
+        "对应 --temp / --temperature：控制分布平滑度。0 附近接近贪心确定输出，越高越随机、发散。"
+        "低 → 稳定、可复现，适合代码和事实；高 → 创意、多样，但更容易胡言乱语。"
+        "开启 Mirostat 后会接管熵控制，传统 top-p / top-k / typical 会被绕过（取决于 samplers 顺序）。"
+    ),
+    "top_p": (
+        "对应 --top-p：核采样，累积概率到 p 为止，1.0 关闭。低 p 只取高概率头部、更确定；"
+        "高 p 允许更多长尾候选。开启 Mirostat 时按文档说明会被忽略。"
+    ),
+    "repeat_penalty": (
+        "对应 --repeat-penalty：对重复序列整体惩罚。太高容易断句、破坏列表或模板等合理重复；"
+        "太低容易循环复读。DRY（--dry-multiplier 等）是另一套重复抑制，可叠加但没必要同时开很重。"
+    ),
+    "sampling": (
+        "采样策略入口：default 使用 Top-K / Top-P / Typical / Min-P 流水线；mirostat 启动自适应熵控制"
+        "（--mirostat 1/2 接管，忽略 top-k/top-p/typical 过滤）；dry 启用 DRY 重复抑制预设"
+        "（--dry-multiplier / --dry-base）。samplers 顺序很重要，不是简单同时生效。"
+    ),
+    "threads": (
+        "对应 -t / --threads：生成阶段 CPU 线程数，0 表示自动。太低 CPU 利用不足，prefill / 解码慢；"
+        "太高会造成超线程争抢和上下文切换开销，反而变慢。可用 --cpu-mask / --cpu-range 绑定亲和；"
+        "大量计算已在 GPU 时线程收益会变小。"
+    ),
+    "threads_batch": (
+        "对应 -tb / --threads-batch：prompt 批处理阶段线程数，0 表示与 -t 相同。"
+        "调太低批处理慢，调太高同样会争抢 CPU；与 --cpu-mask / --cpu-range 配合控制亲和。"
+    ),
+    "cpu_mask": (
+        "对应 -C / --cpu-mask：CPU 亲和位图（十六进制字符串）。与 --cpu-range 互补，二选一即可；"
+        "用于限制线程运行在哪些 CPU 上，可能降低跨 NUMA / 核迁移开销。"
+    ),
+    "cpu_range": (
+        "对应 -Cr / --cpu-range：CPU 亲和范围（lo-hi，例如 0-7）。与 --cpu-mask 互补；"
+        "用于把推理线程绑定到指定核心范围。"
+    ),
+    "batch_size": (
+        "对应 -b / --batch-size：逻辑批处理大小。越大通常吞吐越高，但峰值内存更敏感；"
+        "需要与 --ubatch-size 和上下文一起权衡。"
+    ),
+    "ubatch_size": (
+        "对应 -ub / --ubatch-size：物理批处理大小。线性影响 CPU compute buffer 与瞬时显存；"
+        "大于 batch 时引擎会按 batch 截断。"
+    ),
+    "alias": (
+        "对应 --alias：对外暴露的 API model id（OpenAI 兼容接口 /v1/models 返回此名）。"
+        "留空时回退为模型路径；建议填短名称，方便客户端调用。"
+    ),
+    "host": (
+        "对应 --host：监听地址。127.0.0.1 仅本机可访问；0.0.0.0 对外监听，"
+        "公网或局域网使用时请同时配置 --api-key 并注意防火墙。"
+    ),
+    "port": (
+        "对应 --port：监听端口，默认 18080。端口被占用或越界时启动失败；"
+        "系统保留端口（<1024）可能没有监听权限。"
+    ),
+    "load_mode": (
+        "对应 -lm / --load-mode：模型加载方式。auto = 引擎默认（mmap，遇到不支持设备再调整）；"
+        "mmap = 延迟加载、启动快，内存压力大时可能换页变慢；none = 不使用特殊加载模式；"
+        "mlock = 锁定到 RAM 防换页，但占用内存且需要权限；mmap+mlock = 两者组合；"
+        "dio = 条件允许时使用 DirectIO。mlock 与省内存目标冲突。"
+    ),
+    "fit": (
+        "对应 --fit [on|off]：内存自动协调器。on 会尝试下调未显式设置的参数（例如 ctx）以适配显存；"
+        "off 由用户自行负责；auto 表示不额外传值，交给引擎默认。"
+    ),
+    "split_mode": (
+        "对应 -sm / --split-mode：多 GPU 拆分方式。none = 单卡；layer = 按层流水并行；"
+        "row = 按行并行；tensor = 实验性张量并行。none 时 --tensor-split 基本无效；"
+        "不同模式性能特征不同，不要混用多种拆分意图。"
+    ),
+    "main_gpu": (
+        "对应 -mg / --main-gpu：主 GPU 索引。split-mode=none 时指定使用哪张卡；"
+        "split-mode=row 时决定中间结果与 KV 放在哪张卡；默认 0。"
+    ),
+    "tensor_split": (
+        "对应 --tensor-split：多卡权重/显存切分比例，例如 0.6,0.4。与 --split-mode 配合使用；"
+        "split-mode=none 时基本无效；分段数通常应与 GPU 数量一致并归一化到约 1.0。"
+    ),
+    "n_cpu_moe": (
+        "对应 -ncmoe / --n-cpu-moe：把前 N 层的 MoE 专家权重留在 CPU（仅 MoE 模型）。"
+        "与 -ngl 互补而非互斥，可把注意力等部分放 GPU、专家放内存来平衡显存与速度。"
+    ),
+    "cpu_moe": (
+        "对应 -cmoe / --cpu-moe：把所有 MoE 专家权重保留在 CPU。适合显存不足以放专家权重的 MoE 模型；"
+        "与 -ngl 互补，会降低速度但能显著减轻显存压力。"
+    ),
+    "rope_scaling": (
+        "对应 --rope-scaling：RoPE 频率缩放方式（none / linear / yarn）。用于扩展上下文；"
+        "模型本身不支持超长外推时，单纯扩大 ctx 或随意缩放会降低质量。"
+    ),
+    "rope_scale": (
+        "对应 --rope-scale：RoPE 上下文缩放倍数（例如 2 表示扩展到 2 倍）。与 --rope-scaling 配合；"
+        "需确认模型训练/外推能力，过大可能严重掉质量。"
+    ),
+    "top_k": (
+        "对应 --top-k：只保留概率最高的 k 个 token，0 关闭。k 小 → 候选池窄、输出保守；"
+        "k 大 → 候选多，但可能引入低概率垃圾 token，常与 top-p 配合使用。"
+        "开启 Mirostat 时按说明会被忽略。"
+    ),
+    "min_p": (
+        "对应 --min-p：相对概率阈值，token 概率必须 ≥ min-p × 最高概率，0 关闭。"
+        "用于排除“概率不算低但明显弱于第一名很多”的 token。"
+    ),
+    "typical": (
+        "对应 --typical / --typical-p：locally typical sampling，1.0 关闭。"
+        "倾向保留与整体分布信息匹配的 token，而不是单纯概率最高；开启 Mirostat 时会被忽略。"
+    ),
+    "presence_penalty": (
+        "对应 --presence-penalty：只要 token 已出现过就施加惩罚，越出现越倾向于不重复。"
+        "太高会破坏模板、列表等合理重复；太低对复读抑制有限。"
+    ),
+    "frequency_penalty": (
+        "对应 --frequency-penalty：按 token 出现次数累加惩罚，出现越多惩罚越强。"
+        "与 presence / repeat-penalty 叠加时注意总强度不要过高。"
+    ),
+    "repeat_last_n": (
+        "对应 --repeat-last-n：重复惩罚只看最近 N 个 token，默认 64，0 关闭。"
+        "越大覆盖的重复范围越长，但也会增加计算；与 repeat-penalty 配合。"
+    ),
+    "mirostat_version": (
+        "对应 --mirostat：0 关闭，1 = Mirostat v1，2 = Mirostat v2。"
+        "选择“采样策略 = Mirostat”时生效；开启后会接管熵控制，top-k / top-p / typical 过滤被忽略。"
+    ),
+    "mirostat_lr": (
+        "对应 --mirostat-lr：Mirostat 学习率，控制向目标熵收敛的速度。"
+        "越高反应越快但可能抖动；越低越平滑但适应更慢。"
+    ),
+    "mirostat_ent": (
+        "对应 --mirostat-ent：Mirostat 目标熵 τ。越高输出越发散、更有创意；越低越集中、保守。"
+    ),
+    "dry_multiplier": (
+        "对应 --dry-multiplier：DRY 重复抑制强度；0 关闭。只在采样策略选择 DRY 时生效；"
+        "与 repeat-penalty / presence / frequency 可叠加，但不要同时开很重。"
+    ),
+    "dry_base": (
+        "对应 --dry-base：DRY 的指数基数，默认 1.75。与 dry-multiplier 一起控制重复抑制曲线；"
+        "只在采样策略选择 DRY 时生效。"
+    ),
+    "samplers": (
+        "对应 --samplers（别名 --sampler-seq / --sampling-seq）：采样器执行顺序，分号分隔。"
+        "顺序很重要：前一步过滤后的分布会传给后一步，不是所有采样器简单同时生效。"
+    ),
+    "n_predict": (
+        "对应 -n / --n-predict / --predict：最大生成 token 数，-1 = 不限制。"
+        "太大可能无限生成、超时并占用资源；太小会截断回答。"
+    ),
+    "grammar": (
+        "对应 --grammar：BNF 风格语法约束生成。强约束会覆盖自然采样随机性，适合结构化输出；"
+        "与自由创作场景冲突，复杂语法也会影响速度。"
+    ),
+    "json_schema": (
+        "对应 -j / --json-schema：JSON Schema 约束生成（例如 {\"type\":\"object\"}）。"
+        "会强制输出结构，常用于工具调用/结构化抽取；与自由文本创作冲突。"
+    ),
+    "seed": (
+        "对应 -s / --seed：随机种子，-1 表示随机。固定 seed + greedy / 低 temp 更容易复现；"
+        "高 temp 下即使固定 seed 也可能因运行差异不同。"
+    ),
+    "kv_offload": (
+        "对应 -kvo / --kv-offload（关闭时传 --no-kv-offload）：是否把 KV cache 卸载到主机内存。"
+        "开启能救显存，代价是速度下降；默认开启，关闭后 KV 留在设备上更吃显存。"
+    ),
+    "cache_ram": (
+        "对应 -cram / --cache-ram：prompt 缓存最大内存，单位 MiB（帮助默认 8192；0 禁用，-1 无限制）。"
+        "缓存可复用相同前缀、提升多轮/相同 system prompt 吞吐，但会占用主机内存。"
+    ),
+    "kv_unified": (
+        "对应 -kvu / --kv-unified（关闭时 --no-kv-unified）：所有序列共享一个统一 KV buffer。"
+        "可提高并发槽位间 KV 利用率；default 表示不传，由引擎按并行配置决定。"
+    ),
+    "cache_prompt": (
+        "对应 --cache-prompt / --no-cache-prompt：是否开启 prompt 前缀缓存，默认开启。"
+        "复用多轮或相同 system prompt 可提升吞吐，代价是消耗内存；关闭后每次重新计算前缀。"
+    ),
+    "context_shift": (
+        "对应 --context-shift / --no-context-shift：无限生成时滑动上下文窗口，默认关闭。"
+        "开启可避免 KV 无限膨胀，但会丢掉远端历史；关闭时超长生成可能停止或报错。"
+    ),
+    "api_key": (
+        "对应 --api-key：API 鉴权 key；多个 key 可用逗号分隔。"
+        "留空表示不鉴权；对外监听（0.0.0.0）时强烈建议设置。"
+    ),
+    "threads_http": (
+        "对应 --threads-http：处理 HTTP 请求的线程数，-1 = 自动。它与推理线程 -t / -tb 是两回事，"
+        "高并发 HTTP 请求时可单独调整。"
+    ),
+    "cont_batching": (
+        "对应 -cb / --cont-batching（关闭时 --no-cont-batching）：连续批处理，默认开启，"
+        "可提升 GPU 利用率。它不是并发槽位 np；如果模型/后端不支持可尝试关闭。"
+    ),
+    "spec_type": (
+        "对应 --spec-type：推测解码类型，none 关闭；常见 draft-simple / draft-eagle3 / draft-mtp / "
+        "ngram-* 等。推测解码用 draft 预测、主模型校验，提升吞吐但需额外内存/模型。"
+    ),
+    "model_draft": (
+        "对应 --model-draft / -md：推测解码的 draft 模型路径。和 --spec-type 配合；"
+        "需要额外加载小模型并占用内存，不使用推测解码时留空。"
+    ),
+    "ngl_draft": (
+        "对应 --gpu-layers-draft / -ngld：draft 模型放到 VRAM 的层数，独立于主模型 -ngl；"
+        "-1 = 自动 / 不传。可填数值、auto 或 all（由命令行接受）。"
+    ),
+    "lora": (
+        "对应 --lora：LoRA 适配器文件路径；多个适配器可用逗号分隔。会与基础模型一起生效，"
+        "注意额外内存和与底座的兼容性。"
+    ),
+    "lora_scaled": (
+        "对应 --lora-scaled：带权重的 LoRA 适配器，格式 FNAME:SCALE（多个用逗号分隔）。"
+        "scale 太高可能覆盖底座能力；与 --lora 一样会增加加载开销。"
+    ),
+    "mmproj": (
+        "对应 -mm / --mmproj：多模态投影器文件路径，仅 vision / 多模态模型需要。"
+        "使用 -hf 自动下载时通常可省略；路径错误会导致加载失败。"
+    ),
+}
+
 
 class MainWindow:
     def __init__(self, root: tk.Tk):
@@ -100,7 +363,7 @@ class MainWindow:
 
         self._create_vars()
         setup_theme(root)
-        root.title("llama-config v0.5 · 省内存 / 高效配置")
+        root.title("llama-config v0.6 · 省内存 / 高效配置")
         root.geometry("1500x960")
         root.minsize(1180, 720)
         root.protocol("WM_DELETE_WINDOW", self._on_close)
@@ -130,7 +393,7 @@ class MainWindow:
         self.ngl_pill_var = tk.StringVar(value="0")
         self.kv_var = tk.StringVar(value="q8_0")
         self.np_var = tk.StringVar(value="1")
-        self.flash_var = tk.BooleanVar(value=True)
+        self.flash_mode_var = tk.StringVar(value="on")
         self.temp_var = tk.DoubleVar(value=0.70)
         self.temp_pill_var = tk.StringVar(value="0.70")
         self.top_p_var = tk.DoubleVar(value=0.95)
@@ -140,20 +403,61 @@ class MainWindow:
 
         self.sampling_var = tk.StringVar(value="default")
         self.threads_var = tk.StringVar(value="0")
+        self.threads_batch_var = tk.StringVar(value="0")
+        self.cpu_mask_var = tk.StringVar(value="")
+        self.cpu_range_var = tk.StringVar(value="")
         self.port_var = tk.StringVar(value=str(DEFAULT_PORT))
+        self.host_var = tk.StringVar(value="127.0.0.1")
         self.batch_var = tk.StringVar(value="2048")
         self.ubatch_var = tk.StringVar(value="512")
+
+        self.hf_repo_var = tk.StringVar(value="")
+        self.model_url_var = tk.StringVar(value="")
+        self.load_mode_var = tk.StringVar(value="auto")
+        self.fit_var = tk.StringVar(value="auto")
+        self.split_mode_var = tk.StringVar(value="auto")
+        self.main_gpu_var = tk.StringVar(value="0")
+        self.n_cpu_moe_var = tk.StringVar(value="0")
+        self.cpu_moe_var = tk.BooleanVar(value=False)
+        self.rope_scaling_var = tk.StringVar(value="auto")
+        self.rope_scale_var = tk.StringVar(value="0")
 
         self.top_k_var = tk.StringVar(value="40")
         self.min_p_var = tk.StringVar(value="0.05")
         self.typical_var = tk.StringVar(value="1.0")
         self.presence_var = tk.StringVar(value="0.0")
         self.frequency_var = tk.StringVar(value="0.0")
+        self.repeat_last_n_var = tk.StringVar(value="64")
+        self.mirostat_version_var = tk.StringVar(value="2")
         self.mirostat_lr_var = tk.StringVar(value="0.1")
         self.mirostat_ent_var = tk.StringVar(value="5.0")
+        self.dry_multiplier_var = tk.StringVar(value="0.8")
+        self.dry_base_var = tk.StringVar(value="1.75")
+        self.samplers_var = tk.StringVar(value="")
+        self.n_predict_var = tk.StringVar(value="-1")
+        self.grammar_var = tk.StringVar(value="")
+        self.json_schema_var = tk.StringVar(value="")
+        self.seed_var = tk.StringVar(value="-1")
         self.tensor_split_var = tk.StringVar(value="")
+
+        self.kv_offload_var = tk.BooleanVar(value=True)
+        self.cache_ram_var = tk.StringVar(value="8192")
+        self.kv_unified_var = tk.StringVar(value="default")
+        self.cache_prompt_var = tk.BooleanVar(value=True)
+        self.context_shift_var = tk.BooleanVar(value=False)
+
         self.no_mmap_var = tk.BooleanVar(value=False)
         self.mlock_var = tk.BooleanVar(value=False)
+        self.api_key_var = tk.StringVar(value="")
+        self.threads_http_var = tk.StringVar(value="-1")
+        self.cont_batching_var = tk.BooleanVar(value=True)
+
+        self.spec_type_var = tk.StringVar(value="")
+        self.model_draft_var = tk.StringVar(value="")
+        self.ngl_draft_var = tk.StringVar(value="-1")
+        self.lora_var = tk.StringVar(value="")
+        self.lora_scaled_var = tk.StringVar(value="")
+        self.mmproj_var = tk.StringVar(value="")
 
         self.hw_gpu_var = tk.StringVar(value="—")
         self.hw_vram_var = tk.StringVar(value="—")
@@ -212,7 +516,7 @@ class MainWindow:
         brand = tk.Frame(bar, bg=COLORS["panel"])
         brand.grid(row=0, column=0, sticky="w")
         label(brand, "llama-config", size=13, bold=True).pack(side="left")
-        label(brand, "v0.5 · 省内存 / 高效配置", size=8, color="muted").pack(
+        label(brand, "v0.6 · 省内存 / 高效配置", size=8, color="muted").pack(
             side="left", padx=(8, 0), pady=(3, 0)
         )
 
@@ -242,6 +546,7 @@ class MainWindow:
         self.preset_combo.bind("<<ComboboxSelected>>", self._on_preset_selected)
 
         self._btn(controls, "指标说明", self._show_metric_help).pack(side="left", padx=(0, 6))
+        self._btn(controls, "参数文档", self._show_parameter_docs).pack(side="left", padx=(0, 6))
         self._btn(controls, "检测硬件", self._detect_hardware).pack(side="left", padx=(0, 6))
         self._btn(controls, "保存预设", self._save_preset).pack(side="left", padx=(0, 10))
 
@@ -256,21 +561,157 @@ class MainWindow:
     def _btn(self, parent, text, command, *, primary=False, small=False):
         return button(parent, text, command, primary=primary, small=small)
 
+    def _help_mark(self, parent, tip, doc_flag=None, *, bg="panel"):
+        mark = tk.Label(
+            parent, text="?", font=("TkDefaultFont", 7, "bold"),
+            fg=COLORS["accent"], bg=COLORS[bg], cursor="hand2", padx=1,
+        )
+        Tooltip(mark, self._with_doc_hint(tip, doc_flag))
+        if doc_flag:
+            mark.bind("<Button-1>", lambda _e: self._show_parameter_docs(doc_flag))
+        return mark
+
+    @staticmethod
+    def _with_doc_hint(tip, doc_flag=None):
+        if not doc_flag:
+            return tip
+        return tip + "\n\n点击 ? 可打开完整参数文档并定位到此参数。"
+
+    def _param_label(self, parent, text, tip, doc_flag=None, *, bg="panel",
+                     size=8, color="muted"):
+        holder = tk.Frame(parent, bg=COLORS[bg])
+        full_tip = self._with_doc_hint(tip, doc_flag)
+        name = label(holder, text, size=size, color=color, bg=bg)
+        name.pack(side="left")
+        Tooltip(name, full_tip)
+        mark = self._help_mark(holder, tip, doc_flag, bg=bg)
+        mark.pack(side="left", padx=(3, 0))
+        return holder
+
+    def _check_param(self, parent, text, variable, tip, doc_flag=None):
+        holder = tk.Frame(parent, bg=COLORS["panel"])
+        full_tip = self._with_doc_hint(tip, doc_flag)
+        cb = checkbutton(holder, text, variable)
+        cb.pack(side="left")
+        Tooltip(cb, full_tip)
+        mark = self._help_mark(holder, tip, doc_flag)
+        mark.pack(side="left", padx=(2, 0))
+        return holder
+
     def _metric_label(self, parent, text, tip, *, bg="panel", size=8, color="muted"):
         holder = tk.Frame(parent, bg=COLORS[bg])
         name = label(holder, text, size=size, color=color, bg=bg)
         name.pack(side="left")
-        mark = tk.Label(
-            holder, text="?", font=("TkDefaultFont", 7, "bold"),
-            fg=COLORS["accent"], bg=COLORS[bg], cursor="hand2", padx=1,
-        )
-        mark.pack(side="left", padx=(3, 0))
         Tooltip(name, tip)
-        Tooltip(mark, tip)
+        mark = self._help_mark(holder, tip, bg=bg)
+        mark.pack(side="left", padx=(3, 0))
         return holder
 
     def _tip(self, widget, text: str) -> None:
         Tooltip(widget, text)
+
+    @staticmethod
+    def _parameter_doc_path() -> Path | None:
+        candidates: list[Path] = []
+        meipass = getattr(sys, "_MEIPASS", "")
+        if meipass:
+            candidates.append(Path(meipass) / "docs" / PARAM_DOC_FILENAME)
+        candidates.append(
+            Path(__file__).resolve().parents[2] / "docs" / PARAM_DOC_FILENAME
+        )
+        candidates.append(Path.cwd() / "docs" / PARAM_DOC_FILENAME)
+        for path in candidates:
+            if path.is_file():
+                return path
+        return None
+
+    @staticmethod
+    def _fallback_parameter_doc() -> str:
+        lines = ["# llama-server 参数", "", "## 参数速查", ""]
+        for key, tip in PARAM_TIPS.items():
+            lines.extend([f"### {key}", tip, ""])
+        return "\n".join(lines)
+
+    def _show_parameter_docs(self, focus: str | None = None) -> None:
+        path = self._parameter_doc_path()
+        if path is not None:
+            try:
+                content = path.read_text(encoding="utf-8")
+            except OSError:
+                content = self._fallback_parameter_doc()
+        else:
+            content = self._fallback_parameter_doc()
+
+        win = tk.Toplevel(self.root)
+        win.title("llama-server 完整参数文档")
+        win.configure(bg=COLORS["bg"])
+        win.geometry("780x760")
+        win.minsize(560, 420)
+        win.transient(self.root)
+
+        header = tk.Frame(win, bg=COLORS["bg"])
+        header.pack(fill="x", padx=12, pady=(10, 0))
+        if path is not None:
+            source = label(
+                header, f"文档：{path.name}（点击参数旁的 ? 或参数标题可定位）",
+                size=8, color="muted", bg="bg",
+            )
+        else:
+            source = label(
+                header, "未找到 docs 原文件，显示内置参数速查。",
+                size=8, color="warn", bg="bg",
+            )
+        source.pack(side="left")
+
+        footer = tk.Frame(win, bg=COLORS["bg"])
+        footer.pack(side="bottom", fill="x", padx=12, pady=(0, 12))
+        button(footer, "关闭", win.destroy, small=True).pack(side="right")
+
+        body = tk.Frame(win, bg=COLORS["bg"])
+        body.pack(fill="both", expand=True, padx=12, pady=10)
+        text = tk.Text(
+            body, bg=COLORS["panel"], fg=COLORS["text2"], relief="flat", bd=0,
+            highlightthickness=1, highlightbackground=COLORS["border"],
+            wrap="word", padx=16, pady=12, spacing1=2, spacing3=2,
+            font=("TkDefaultFont", 9),
+        )
+        scroll = ttk.Scrollbar(body, orient="vertical", command=text.yview)
+        text.configure(yscrollcommand=scroll.set)
+        text.pack(side="left", fill="both", expand=True)
+        scroll.pack(side="right", fill="y")
+
+        text.tag_configure(
+            "h1", foreground=COLORS["accent"],
+            font=("TkDefaultFont", 12, "bold"), spacing1=10, spacing3=5,
+        )
+        text.tag_configure(
+            "h2", foreground=COLORS["accent"],
+            font=("TkDefaultFont", 10, "bold"), spacing1=12, spacing3=4,
+        )
+        text.tag_configure(
+            "h3", foreground=COLORS["text"],
+            font=("TkDefaultFont", 9, "bold"), spacing1=9, spacing3=2,
+        )
+        text.tag_configure(
+            "focus", background=COLORS["accent_bg"], foreground=COLORS["white"],
+        )
+        for line in content.splitlines():
+            if line.startswith("### "):
+                text.insert("end", line[4:] + "\n", "h3")
+            elif line.startswith("## "):
+                text.insert("end", line[3:] + "\n", "h2")
+            elif line.startswith("# "):
+                text.insert("end", line[2:] + "\n", "h1")
+            else:
+                text.insert("end", line + "\n")
+        if focus:
+            idx = text.search(focus, "1.0", stopindex="end", nocase=True)
+            if idx:
+                end = f"{idx}+{len(focus)}c"
+                text.tag_add("focus", idx, end)
+                text.mark_set("insert", idx)
+                text.see(idx)
+        text.configure(state="disabled")
 
     def _show_metric_help(self) -> None:
         win = tk.Toplevel(self.root)
@@ -283,6 +724,9 @@ class MainWindow:
         footer = tk.Frame(win, bg=COLORS["bg"])
         footer.pack(side="bottom", fill="x", padx=12, pady=(0, 12))
         button(footer, "关闭", win.destroy, small=True).pack(side="right")
+        button(
+            footer, "完整参数文档", lambda: self._show_parameter_docs(), small=True
+        ).pack(side="left")
 
         body = tk.Frame(win, bg=COLORS["bg"])
         body.pack(fill="both", expand=True, padx=12, pady=12)
@@ -367,7 +811,10 @@ class MainWindow:
 
         row = tk.Frame(section, bg=COLORS["panel"])
         row.pack(fill="x", padx=14, pady=(0, 10))
-        label(row, "模型路径（GGUF）", size=8, color="muted").pack(anchor="w", pady=(0, 4))
+        self._param_label(
+            row, "模型路径（GGUF）  -m / --model",
+            PARAM_TIPS["model_path"], "--model",
+        ).pack(anchor="w", pady=(0, 4))
         line = tk.Frame(row, bg=COLORS["panel"])
         line.pack(fill="x")
         self.model_combo = ttk.Combobox(
@@ -390,7 +837,10 @@ class MainWindow:
             form.grid_columnconfigure(col, weight=1, uniform="form")
 
         # ctx
-        ctx_box = self._field(form, 0, 0, "上下文长度  --ctx-size", self.ctx_hint_var)
+        ctx_box = self._field(
+            form, 0, 0, "上下文长度  -c / --ctx-size", self.ctx_hint_var,
+            tip=PARAM_TIPS["ctx_size"], doc_flag="--ctx-size",
+        )
         self.ctx_spin = tk.Spinbox(
             ctx_box, textvariable=self.ctx_var, from_=0, to=10_000_000,
             increment=512, width=14, bg=COLORS["panel3"], fg=COLORS["text"],
@@ -401,7 +851,10 @@ class MainWindow:
         self.ctx_spin.pack(fill="x")
 
         # ngl
-        ngl_box = self._field(form, 0, 1, "GPU 卸载层数  -ngl", self.ngl_hint_var)
+        ngl_box = self._field(
+            form, 0, 1, "GPU 卸载层数  -ngl / --n-gpu-layers", self.ngl_hint_var,
+            tip=PARAM_TIPS["ngl"], doc_flag="-ngl",
+        )
         ngl_line = tk.Frame(ngl_box, bg=COLORS["panel"])
         ngl_line.pack(fill="x")
         self.ngl_scale = ttk.Scale(
@@ -412,7 +865,10 @@ class MainWindow:
         self._pill(ngl_line, self.ngl_pill_var).pack(side="left", padx=(8, 0))
 
         # KV
-        kv_box = self._field(form, 1, 0, "KV cache 精度  -ctk / -ctv", self.kv_hint_var)
+        kv_box = self._field(
+            form, 1, 0, "KV cache 精度  -ctk / -ctv", self.kv_hint_var,
+            tip=PARAM_TIPS["kv"], doc_flag="--cache-type-k",
+        )
         self.kv_combo = ttk.Combobox(
             kv_box, textvariable=self.kv_var, state="readonly", width=36,
             values=list(KV_OPTIONS),
@@ -420,7 +876,10 @@ class MainWindow:
         )
         self.kv_combo.pack(fill="x")
 
-        np_box = self._field(form, 1, 1, "并发槽位  -np", None)
+        np_box = self._field(
+            form, 1, 1, "并发槽位  -np / --parallel", None,
+            tip=PARAM_TIPS["parallel"], doc_flag="-np",
+        )
         self.np_combo = ttk.Combobox(
             np_box, textvariable=self.np_var, state="readonly", width=12,
             values=["1", "2", "4"],
@@ -431,20 +890,30 @@ class MainWindow:
             anchor="w", pady=(4, 0)
         )
 
-        flash = tk.Frame(form, bg=COLORS["panel3"], highlightthickness=1,
-                         highlightbackground="#25463a")
-        flash.grid(row=2, column=0, columnspan=2, sticky="ew", pady=(4, 6))
-        checkbutton(
-            flash,
-            "Flash Attention  --flash-attn · 降低 compute buffer，V cache 量化前提",
-            self.flash_var,
-        ).pack(fill="x", padx=8, pady=4)
+        flash_box = self._field(
+            form, 2, 0, "Flash Attention  -fa / --flash-attn", None,
+            tip=PARAM_TIPS["flash_attn"], doc_flag="--flash-attn", span=2,
+        )
+        self.flash_combo = ttk.Combobox(
+            flash_box, textvariable=self.flash_mode_var, state="readonly", width=12,
+            values=["on", "off", "auto"], font=("TkDefaultFont", 9),
+        )
+        self.flash_combo.pack(fill="x")
 
-        temp_box = self._field(form, 3, 0, "温度  --temp", None)
+        temp_box = self._field(
+            form, 3, 0, "温度  --temp / --temperature", None,
+            tip=PARAM_TIPS["temp"], doc_flag="--temperature",
+        )
         self._slider_row(temp_box, self.temp_var, 0.0, 2.0, self.temp_pill_var, ".2f")
-        top_p_box = self._field(form, 3, 1, "Top-P  --top-p", None)
+        top_p_box = self._field(
+            form, 3, 1, "Top-P  --top-p", None,
+            tip=PARAM_TIPS["top_p"], doc_flag="--top-p",
+        )
         self._slider_row(top_p_box, self.top_p_var, 0.0, 1.0, self.top_p_pill_var, ".2f")
-        repeat_box = self._field(form, 4, 0, "重复惩罚  --repeat-penalty", None)
+        repeat_box = self._field(
+            form, 4, 0, "重复惩罚  --repeat-penalty", None,
+            tip=PARAM_TIPS["repeat_penalty"], doc_flag="--repeat-penalty",
+        )
         self._slider_row(repeat_box, self.repeat_var, 0.8, 1.5, self.repeat_pill_var, ".2f")
 
         preset_row = tk.Frame(section, bg=COLORS["panel"])
@@ -456,6 +925,9 @@ class MainWindow:
         self._btn(preset_row, "导入 JSON", self._import_presets, small=True).pack(
             side="right", padx=(0, 6)
         )
+        self._btn(
+            preset_row, "完整参数文档", self._show_parameter_docs, small=True
+        ).pack(side="right", padx=(0, 6))
 
     # ------------------------------------------------------------------
     # 左侧：进阶 / 专家
@@ -463,14 +935,19 @@ class MainWindow:
     def _build_advanced(self, parent) -> None:
         section = tk.Frame(parent, bg=COLORS["panel"])
         section.pack(fill="x", padx=14, pady=(2, 8))
-        collapse = Collapsible(section, "进阶参数", "采样策略 / 批处理 / 线程", open_=True)
+        collapse = Collapsible(
+            section, "进阶参数", "采样策略 / 批处理 / 线程 / 服务", open_=True
+        )
         collapse.pack(fill="x", padx=12, pady=10)
         form = tk.Frame(collapse.body, bg=COLORS["panel"])
         form.pack(fill="x", padx=2, pady=(0, 8))
         for col in (0, 1):
             form.grid_columnconfigure(col, weight=1, uniform="form")
 
-        sampling_box = self._field(form, 0, 0, "采样策略", None)
+        sampling_box = self._field(
+            form, 0, 0, "采样策略", None,
+            tip=PARAM_TIPS["sampling"], doc_flag="--mirostat",
+        )
         self.sampling_combo = ttk.Combobox(
             sampling_box, textvariable=self.sampling_var, state="readonly", width=32,
             values=["default", "mirostat", "dry"], font=("TkDefaultFont", 9),
@@ -479,68 +956,253 @@ class MainWindow:
         label(sampling_box, "Mirostat 会覆盖 Top-K / Top-P / Typical。",
               size=8, color="muted2").pack(anchor="w", pady=(4, 0))
 
-        threads_box = self._field(form, 0, 1, "CPU 线程  -t", None)
+        threads_box = self._field(
+            form, 0, 1, "CPU 线程  -t / --threads", None,
+            tip=PARAM_TIPS["threads"], doc_flag="--threads",
+        )
         self._spin(threads_box, self.threads_var, 0, 512, 1)
 
-        batch_box = self._field(form, 1, 0, "Batch size  -b", self.batch_hint_var)
+        threads_batch_box = self._field(
+            form, 1, 0, "Prompt 批处理线程  -tb / --threads-batch", None,
+            tip=PARAM_TIPS["threads_batch"], doc_flag="--threads-batch",
+        )
+        self._spin(threads_batch_box, self.threads_batch_var, 0, 512, 1)
+
+        threads_http_box = self._field(
+            form, 1, 1, "HTTP 线程  --threads-http", None,
+            tip=PARAM_TIPS["threads_http"], doc_flag="--threads-http",
+        )
+        self._spin(threads_http_box, self.threads_http_var, -1, 512, 1)
+
+        batch_box = self._field(
+            form, 2, 0, "Batch size  -b", self.batch_hint_var,
+            tip=PARAM_TIPS["batch_size"], doc_flag="-b",
+        )
         self._spin(batch_box, self.batch_var, 1, 1_000_000, 64)
 
-        ubatch_box = self._field(form, 1, 1, "UBatch size  -ub", self.ubatch_hint_var)
+        ubatch_box = self._field(
+            form, 2, 1, "UBatch size  -ub", self.ubatch_hint_var,
+            tip=PARAM_TIPS["ubatch_size"], doc_flag="-ub",
+        )
         self._spin(ubatch_box, self.ubatch_var, 1, 1_000_000, 32)
 
         alias_box = self._field(
-            form, 2, 0, "API 模型名  --alias", self.alias_hint_var
+            form, 3, 0, "API 模型名  --alias", self.alias_hint_var,
+            tip=PARAM_TIPS["alias"], doc_flag="--alias",
         )
         alias_entry = entry(alias_box, self.alias_var, width=24)
         alias_entry.pack(fill="x")
         alias_entry.bind("<FocusOut>", lambda _e: self._schedule_refresh())
 
-        port_box = self._field(form, 2, 1, "服务端口  --port", self.port_hint_var)
+        host_box = self._field(
+            form, 3, 1, "监听地址  --host", None,
+            tip=PARAM_TIPS["host"], doc_flag="--host",
+        )
+        host_entry = entry(host_box, self.host_var, width=24)
+        host_entry.pack(fill="x")
+        host_entry.bind("<FocusOut>", lambda _e: self._schedule_refresh())
+        host_entry.bind("<Return>", lambda _e: self._schedule_refresh())
+
+        port_box = self._field(
+            form, 4, 0, "服务端口  --port", self.port_hint_var,
+            tip=PARAM_TIPS["port"], doc_flag="--port",
+        )
         self.port_entry = entry(port_box, self.port_var, width=12)
         self.port_entry.pack(fill="x")
         self.port_entry.bind("<FocusOut>", lambda _e: self._schedule_refresh())
         self.port_entry.bind("<Return>", lambda _e: self._schedule_refresh())
 
+        api_box = self._field(
+            form, 4, 1, "API Key  --api-key", None,
+            tip=PARAM_TIPS["api_key"], doc_flag="--api-key",
+        )
+        api_entry = entry(api_box, self.api_key_var, width=24)
+        api_entry.pack(fill="x")
+        api_entry.bind("<FocusOut>", lambda _e: self._schedule_refresh())
+
+        cpu_mask_box = self._field(
+            form, 5, 0, "CPU 亲和掩码  -C / --cpu-mask", None,
+            tip=PARAM_TIPS["cpu_mask"], doc_flag="--cpu-mask",
+        )
+        entry(cpu_mask_box, self.cpu_mask_var, width=16).pack(fill="x")
+        cpu_range_box = self._field(
+            form, 5, 1, "CPU 亲和范围  -Cr / --cpu-range", None,
+            tip=PARAM_TIPS["cpu_range"], doc_flag="--cpu-range",
+        )
+        entry(cpu_range_box, self.cpu_range_var, width=16).pack(fill="x")
+
+        cont_holder = self._check_param(
+            form, "连续批处理（默认开启）  -cb / --cont-batching",
+            self.cont_batching_var, PARAM_TIPS["cont_batching"], "--cont-batching",
+        )
+        cont_holder.grid(row=6, column=0, columnspan=2, sticky="w", pady=(0, 8))
+
     def _build_expert(self, parent) -> None:
         section = tk.Frame(parent, bg=COLORS["panel"])
         section.pack(fill="x", padx=14, pady=(0, 14))
-        collapse = Collapsible(section, "专家参数", "完整 flag，默认折叠", open_=False)
+        collapse = Collapsible(
+            section, "专家参数", "按 llama-server 参数文档补齐，默认折叠", open_=False
+        )
         collapse.pack(fill="x", padx=12, pady=10)
         form = tk.Frame(collapse.body, bg=COLORS["panel"])
         form.pack(fill="x", padx=2, pady=(0, 8))
         for col in (0, 1):
             form.grid_columnconfigure(col, weight=1, uniform="form")
 
-        specs = [
-            ("Top-K", self.top_k_var, "-1"),
-            ("Min-P", self.min_p_var, "0.05"),
-            ("Typical", self.typical_var, "1.0"),
-            ("Presence penalty", self.presence_var, "0.0"),
-            ("Frequency penalty", self.frequency_var, "0.0"),
-            ("Mirostat LR", self.mirostat_lr_var, "0.1"),
-            ("Mirostat Ent", self.mirostat_ent_var, "5.0"),
-        ]
-        for i, (name, var, _hint) in enumerate(specs):
-            box = self._field(form, i // 2, i % 2, name, None)
-            entry(box, var, width=16).pack(fill="x")
+        row = 0
 
-        ts_box = self._field(form, len(specs) // 2, len(specs) % 2,
-                             "Tensor split", self.tensor_hint_var)
-        entry(ts_box, self.tensor_split_var, width=16).pack(fill="x")
+        def group(title):
+            nonlocal row
+            label(
+                form, f"▎{title}", size=8, bold=True, color="accent",
+                bg="panel",
+            ).grid(row=row, column=0, columnspan=2, sticky="w", pady=(8, 5))
+            row += 1
 
-        check_row = tk.Frame(form, bg=COLORS["panel"])
-        check_row.grid(row=(len(specs) // 2) + 1, column=0, columnspan=2, sticky="ew", pady=4)
-        checkbutton(check_row, "禁用 mmap  --load-mode none", self.no_mmap_var).pack(
-            side="left", padx=(0, 18)
+        def add_row(*specs):
+            nonlocal row
+            for col, spec in enumerate(specs):
+                key, text, var = spec[0], spec[1], spec[2]
+                doc = spec[3] if len(spec) > 3 else None
+                kind = spec[4] if len(spec) > 4 else "entry"
+                values = spec[5] if len(spec) > 5 else None
+                span = spec[6] if len(spec) > 6 else 1
+                hint = spec[7] if len(spec) > 7 else None
+                if kind == "check":
+                    holder = self._check_param(
+                        form, text, var, PARAM_TIPS[key], doc
+                    )
+                    holder.grid(
+                        row=row, column=col, columnspan=span, sticky="w",
+                        padx=(0 if col == 0 else 8, 0), pady=(0, 8),
+                    )
+                    continue
+                box = self._field(
+                    form, row, col, text, hint,
+                    tip=PARAM_TIPS[key], doc_flag=doc, span=span,
+                )
+                if kind == "combo":
+                    combo = ttk.Combobox(
+                        box, textvariable=var, state="readonly", width=16,
+                        values=values or [], font=("TkDefaultFont", 9),
+                    )
+                    combo.pack(fill="x")
+                else:
+                    entry(box, var, width=16).pack(fill="x")
+            row += 1
+
+        group("模型加载与设备")
+        add_row(
+            ("hf_repo", "HF 仓库  -hf / --hf-repo", self.hf_repo_var, "--hf-repo"),
+            ("model_url", "模型 URL  -mu / --model-url", self.model_url_var, "--model-url"),
         )
-        checkbutton(check_row, "锁定内存  --load-mode mmap+mlock", self.mlock_var).pack(
-            side="left"
+        add_row(
+            ("load_mode", "加载方式  -lm / --load-mode", self.load_mode_var,
+             "--load-mode", "combo", ["auto", "mmap", "none", "mlock", "mmap+mlock", "dio"]),
+            ("fit", "内存自动适配  --fit", self.fit_var,
+             "--fit", "combo", ["auto", "on", "off"]),
         )
-        label(
-            form,
-            "新版以 --load-mode 取代 --no-mmap / --mlock；锁定内存与“省内存”目标冲突，默认关闭。",
-            size=8, color="muted2",
-        ).grid(row=(len(specs) // 2) + 2, column=0, columnspan=2, sticky="w")
+        add_row(
+            ("split_mode", "多卡拆分  -sm / --split-mode", self.split_mode_var,
+             "--split-mode", "combo", ["auto", "none", "layer", "row", "tensor"]),
+            ("main_gpu", "主 GPU 索引  -mg / --main-gpu", self.main_gpu_var, "--main-gpu"),
+        )
+        add_row(
+            ("tensor_split", "Tensor split  --tensor-split", self.tensor_split_var,
+             "--tensor-split", "entry", None, 1, self.tensor_hint_var),
+            ("rope_scaling", "RoPE 缩放方式  --rope-scaling", self.rope_scaling_var,
+             "--rope-scaling", "combo", ["auto", "none", "linear", "yarn"]),
+        )
+        add_row(
+            ("rope_scale", "RoPE 缩放倍数  --rope-scale", self.rope_scale_var, "--rope-scale"),
+            ("n_cpu_moe", "MoE 留 CPU 层数  --n-cpu-moe", self.n_cpu_moe_var, "--n-cpu-moe"),
+        )
+        add_row(
+            ("cpu_moe", "所有 MoE 专家留 CPU  -cmoe / --cpu-moe",
+             self.cpu_moe_var, "--cpu-moe", "check"),
+        )
+
+        group("采样与生成")
+        add_row(
+            ("top_k", "Top-K  --top-k", self.top_k_var, "--top-k"),
+            ("min_p", "Min-P  --min-p", self.min_p_var, "--min-p"),
+        )
+        add_row(
+            ("typical", "Typical  --typical / --typical-p", self.typical_var, "--typical"),
+            ("presence_penalty", "Presence penalty  --presence-penalty",
+             self.presence_var, "--presence-penalty"),
+        )
+        add_row(
+            ("frequency_penalty", "Frequency penalty  --frequency-penalty",
+             self.frequency_var, "--frequency-penalty"),
+            ("repeat_last_n", "重复惩罚范围  --repeat-last-n",
+             self.repeat_last_n_var, "--repeat-last-n"),
+        )
+        add_row(
+            ("mirostat_version", "Mirostat 版本  --mirostat", self.mirostat_version_var,
+             "--mirostat", "combo", ["1", "2"]),
+            ("mirostat_lr", "Mirostat LR  --mirostat-lr",
+             self.mirostat_lr_var, "--mirostat-lr"),
+        )
+        add_row(
+            ("mirostat_ent", "Mirostat Ent  --mirostat-ent",
+             self.mirostat_ent_var, "--mirostat-ent"),
+            ("dry_multiplier", "DRY multiplier  --dry-multiplier",
+             self.dry_multiplier_var, "--dry-multiplier"),
+        )
+        add_row(
+            ("dry_base", "DRY base  --dry-base", self.dry_base_var, "--dry-base"),
+            ("n_predict", "最大生成 token  -n / --n-predict",
+             self.n_predict_var, "--n-predict"),
+        )
+        add_row(
+            ("samplers", "采样器顺序  --samplers / --sampling-seq",
+             self.samplers_var, "--samplers", "entry", None, 2),
+        )
+        add_row(
+            ("seed", "随机种子  -s / --seed", self.seed_var, "--seed"),
+            ("ngl_draft", "Draft GPU 层数  -ngld / --gpu-layers-draft",
+             self.ngl_draft_var, "--gpu-layers-draft"),
+        )
+        add_row(
+            ("grammar", "语法约束  --grammar", self.grammar_var,
+             "--grammar", "entry", None, 2),
+        )
+        add_row(
+            ("json_schema", "JSON Schema  --json-schema", self.json_schema_var,
+             "--json-schema", "entry", None, 2),
+        )
+
+        group("上下文 / KV / 缓存")
+        add_row(
+            ("kv_offload", "KV 卸载到主机内存（默认开启）  -kvo / --kv-offload",
+             self.kv_offload_var, "--kv-offload", "check"),
+            ("cache_prompt", "Prompt 前缀缓存（默认开启）  --cache-prompt",
+             self.cache_prompt_var, "--cache-prompt", "check"),
+        )
+        add_row(
+            ("context_shift", "上下文滑动（默认关闭）  --context-shift",
+             self.context_shift_var, "--context-shift", "check"),
+        )
+        add_row(
+            ("cache_ram", "Prompt 缓存上限 MiB  --cache-ram",
+             self.cache_ram_var, "--cache-ram"),
+            ("kv_unified", "统一 KV 共享  --kv-unified", self.kv_unified_var,
+             "--kv-unified", "combo", ["default", "on", "off"]),
+        )
+
+        group("扩展：推测解码 / LoRA / 多模态")
+        add_row(
+            ("spec_type", "推测解码类型  --spec-type", self.spec_type_var, "--spec-type"),
+            ("model_draft", "Draft 模型  --model-draft", self.model_draft_var, "--model-draft"),
+        )
+        add_row(
+            ("lora", "LoRA 路径  --lora", self.lora_var, "--lora"),
+            ("lora_scaled", "LoRA 带权重  --lora-scaled", self.lora_scaled_var, "--lora-scaled"),
+        )
+        add_row(
+            ("mmproj", "多模态投影器  -mm / --mmproj", self.mmproj_var, "--mmproj"),
+        )
 
     # ------------------------------------------------------------------
     # 右侧卡片
@@ -852,11 +1514,15 @@ class MainWindow:
         label(head, hint, size=8, color="muted").pack(side="right")
         return section
 
-    def _field(self, parent, row, col, text, hint_var):
+    def _field(self, parent, row, col, text, hint_var, *, tip=None,
+               doc_flag=None, span=1):
         box = tk.Frame(parent, bg=COLORS["panel"])
-        box.grid(row=row, column=col, sticky="ew",
+        box.grid(row=row, column=col, sticky="ew", columnspan=span,
                  padx=(0 if col == 0 else 8, 0), pady=(0, 10))
-        label(box, text, size=8, color="muted").pack(anchor="w", pady=(0, 4))
+        if tip:
+            self._param_label(box, text, tip, doc_flag).pack(anchor="w", pady=(0, 4))
+        else:
+            label(box, text, size=8, color="muted").pack(anchor="w", pady=(0, 4))
         if hint_var is not None:
             hint = label(box, "", size=8, color="muted2", wraplength=300, justify="left")
             hint.pack(side="bottom", anchor="w", pady=(3, 0))
@@ -896,12 +1562,26 @@ class MainWindow:
     # ==================================================================
     def _trace_vars(self) -> None:
         vars_to_watch = [
-            self.ctx_var, self.kv_var, self.np_var, self.flash_var,
+            self.ctx_var, self.kv_var, self.np_var, self.flash_mode_var,
             self.temp_var, self.top_p_var, self.repeat_var, self.sampling_var,
-            self.threads_var, self.batch_var, self.ubatch_var, self.top_k_var,
-            self.min_p_var, self.typical_var, self.presence_var, self.frequency_var,
-            self.mirostat_lr_var, self.mirostat_ent_var, self.tensor_split_var,
-            self.no_mmap_var, self.mlock_var, self.ngl_var,
+            self.threads_var, self.threads_batch_var, self.batch_var,
+            self.ubatch_var, self.top_k_var, self.min_p_var, self.typical_var,
+            self.presence_var, self.frequency_var, self.mirostat_lr_var,
+            self.mirostat_ent_var, self.tensor_split_var, self.ngl_var,
+            self.alias_var, self.host_var, self.port_var, self.model_var,
+            self.threads_batch_var, self.cpu_mask_var, self.cpu_range_var,
+            self.hf_repo_var, self.model_url_var, self.load_mode_var,
+            self.fit_var, self.split_mode_var, self.main_gpu_var,
+            self.n_cpu_moe_var, self.cpu_moe_var, self.rope_scaling_var,
+            self.rope_scale_var, self.repeat_last_n_var,
+            self.mirostat_version_var, self.dry_multiplier_var,
+            self.dry_base_var, self.samplers_var, self.n_predict_var,
+            self.grammar_var, self.json_schema_var, self.seed_var,
+            self.kv_offload_var, self.cache_ram_var, self.kv_unified_var,
+            self.cache_prompt_var, self.context_shift_var, self.api_key_var,
+            self.threads_http_var, self.cont_batching_var, self.spec_type_var,
+            self.model_draft_var, self.ngl_draft_var, self.lora_var,
+            self.lora_scaled_var, self.mmproj_var,
         ]
         for var in vars_to_watch:
             var.trace_add("write", lambda *_: self._on_var_changed())
@@ -956,7 +1636,9 @@ class MainWindow:
         cfg.ngl = int(round(self.ngl_var.get()))
         cfg.cache_type_k = self.kv_var.get() or cfg.cache_type_k
         cfg.cache_type_v = cfg.cache_type_k
-        cfg.flash_attn = bool(self.flash_var.get())
+        flash_mode = self.flash_mode_var.get().strip().lower() or "on"
+        cfg.flash_attn_mode = flash_mode
+        cfg.flash_attn = flash_mode != "off"
         try:
             cfg.parallel = max(1, int(self.np_var.get()))
         except ValueError:
@@ -966,6 +1648,11 @@ class MainWindow:
         cfg.repeat_penalty = round(self.repeat_var.get(), 2)
         cfg.sampling = self.sampling_var.get() or "default"
         cfg.threads = max(0, self._to_int(self.threads_var, cfg.threads))
+        cfg.threads_batch = max(0, self._to_int(
+            self.threads_batch_var, cfg.threads_batch
+        ))
+        cfg.cpu_mask = self.cpu_mask_var.get().strip()
+        cfg.cpu_range = self.cpu_range_var.get().strip()
         cfg.batch_size = max(1, self._to_int(self.batch_var, cfg.batch_size))
         cfg.ubatch_size = max(1, self._to_int(self.ubatch_var, cfg.ubatch_size))
         cfg.top_k = self._to_int(self.top_k_var, cfg.top_k)
@@ -973,13 +1660,70 @@ class MainWindow:
         cfg.typical = self._to_float(self.typical_var, cfg.typical)
         cfg.presence_penalty = self._to_float(self.presence_var, cfg.presence_penalty)
         cfg.frequency_penalty = self._to_float(self.frequency_var, cfg.frequency_penalty)
+        cfg.repeat_last_n = self._to_int(self.repeat_last_n_var, cfg.repeat_last_n)
+        cfg.mirostat_version = self._to_int(
+            self.mirostat_version_var, cfg.mirostat_version
+        )
         cfg.mirostat_lr = self._to_float(self.mirostat_lr_var, cfg.mirostat_lr)
         cfg.mirostat_ent = self._to_float(self.mirostat_ent_var, cfg.mirostat_ent)
+        cfg.dry_multiplier = self._to_float(
+            self.dry_multiplier_var, cfg.dry_multiplier
+        )
+        cfg.dry_base = self._to_float(self.dry_base_var, cfg.dry_base)
+        cfg.samplers = self.samplers_var.get().strip()
+        cfg.n_predict = self._to_int(self.n_predict_var, cfg.n_predict)
+        cfg.grammar = self.grammar_var.get().strip()
+        cfg.json_schema = self.json_schema_var.get().strip()
+        cfg.seed = self._to_int(self.seed_var, cfg.seed)
         cfg.tensor_split = self.tensor_split_var.get().strip()
-        cfg.no_mmap = bool(self.no_mmap_var.get())
-        cfg.mlock = bool(self.mlock_var.get())
+
+        cfg.hf_repo = self.hf_repo_var.get().strip()
+        cfg.model_url = self.model_url_var.get().strip()
+        cfg.fit = self.fit_var.get().strip().lower()
+        if cfg.fit == "auto":
+            cfg.fit = ""
+        cfg.split_mode = self.split_mode_var.get().strip().lower()
+        if cfg.split_mode == "auto":
+            cfg.split_mode = ""
+        cfg.main_gpu = self._to_int(self.main_gpu_var, cfg.main_gpu)
+        cfg.n_cpu_moe = self._to_int(self.n_cpu_moe_var, cfg.n_cpu_moe)
+        cfg.cpu_moe = bool(self.cpu_moe_var.get())
+        cfg.rope_scaling = self.rope_scaling_var.get().strip().lower()
+        if cfg.rope_scaling == "auto":
+            cfg.rope_scaling = ""
+        cfg.rope_scale = self._to_float(self.rope_scale_var, cfg.rope_scale)
+
+        load_mode = self.load_mode_var.get().strip().lower()
+        cfg.load_mode = "" if load_mode == "auto" else load_mode
+        if cfg.load_mode == "none":
+            cfg.no_mmap, cfg.mlock = True, False
+        elif cfg.load_mode == "mlock":
+            cfg.no_mmap, cfg.mlock = True, True
+        elif cfg.load_mode == "mmap+mlock":
+            cfg.no_mmap, cfg.mlock = False, True
+        else:
+            cfg.no_mmap, cfg.mlock = False, False
+
+        cfg.kv_offload = bool(self.kv_offload_var.get())
+        cfg.cache_ram = self._to_int(self.cache_ram_var, cfg.cache_ram)
+        kv_unified = self.kv_unified_var.get().strip().lower()
+        cfg.kv_unified = "" if kv_unified == "default" else kv_unified
+        cfg.cache_prompt = bool(self.cache_prompt_var.get())
+        cfg.context_shift = bool(self.context_shift_var.get())
+
         cfg.alias = self.alias_var.get().strip()
+        cfg.host = self.host_var.get().strip()
         cfg.port = self._to_int(self.port_var, cfg.port)
+        cfg.api_key = self.api_key_var.get().strip()
+        cfg.threads_http = self._to_int(self.threads_http_var, cfg.threads_http)
+        cfg.cont_batching = bool(self.cont_batching_var.get())
+
+        cfg.spec_type = self.spec_type_var.get().strip()
+        cfg.model_draft = self.model_draft_var.get().strip()
+        cfg.ngl_draft = self._to_int(self.ngl_draft_var, cfg.ngl_draft)
+        cfg.lora = self.lora_var.get().strip()
+        cfg.lora_scaled = self.lora_scaled_var.get().strip()
+        cfg.mmproj = self.mmproj_var.get().strip()
         cfg.model_path = self.model_var.get().strip()
 
     def _sync_vars_from_config(self) -> None:
@@ -989,16 +1733,21 @@ class MainWindow:
             self.model_var.set(cfg.model_path)
             self.alias_var.set(cfg.alias)
             self.port_var.set(str(cfg.port))
+            self.host_var.set(cfg.host)
             self.ctx_var.set(str(cfg.ctx_size))
             self.ngl_var.set(cfg.ngl)
             self.kv_var.set(cfg.cache_type_k)
             self.np_var.set(str(cfg.parallel))
-            self.flash_var.set(cfg.flash_attn)
+            flash_mode = cfg.flash_attn_mode or ("on" if cfg.flash_attn else "off")
+            self.flash_mode_var.set(flash_mode)
             self.temp_var.set(cfg.temp)
             self.top_p_var.set(cfg.top_p)
             self.repeat_var.set(cfg.repeat_penalty)
             self.sampling_var.set(cfg.sampling)
             self.threads_var.set(str(cfg.threads))
+            self.threads_batch_var.set(str(cfg.threads_batch))
+            self.cpu_mask_var.set(cfg.cpu_mask)
+            self.cpu_range_var.set(cfg.cpu_range)
             self.batch_var.set(str(cfg.batch_size))
             self.ubatch_var.set(str(cfg.ubatch_size))
             self.top_k_var.set(str(cfg.top_k))
@@ -1006,11 +1755,48 @@ class MainWindow:
             self.typical_var.set(str(cfg.typical))
             self.presence_var.set(str(cfg.presence_penalty))
             self.frequency_var.set(str(cfg.frequency_penalty))
+            self.repeat_last_n_var.set(str(cfg.repeat_last_n))
+            self.mirostat_version_var.set(str(cfg.mirostat_version))
             self.mirostat_lr_var.set(str(cfg.mirostat_lr))
             self.mirostat_ent_var.set(str(cfg.mirostat_ent))
+            self.dry_multiplier_var.set(str(cfg.dry_multiplier))
+            self.dry_base_var.set(str(cfg.dry_base))
+            self.samplers_var.set(cfg.samplers)
+            self.n_predict_var.set(str(cfg.n_predict))
+            self.grammar_var.set(cfg.grammar)
+            self.json_schema_var.set(cfg.json_schema)
+            self.seed_var.set(str(cfg.seed))
             self.tensor_split_var.set(cfg.tensor_split)
+
+            self.hf_repo_var.set(cfg.hf_repo)
+            self.model_url_var.set(cfg.model_url)
+            self.load_mode_var.set(cfg.effective_load_mode)
+            self.fit_var.set(cfg.fit or "auto")
+            self.split_mode_var.set(cfg.split_mode or "auto")
+            self.main_gpu_var.set(str(cfg.main_gpu))
+            self.n_cpu_moe_var.set(str(cfg.n_cpu_moe))
+            self.cpu_moe_var.set(cfg.cpu_moe)
+            self.rope_scaling_var.set(cfg.rope_scaling or "auto")
+            self.rope_scale_var.set(str(cfg.rope_scale))
+
+            self.kv_offload_var.set(cfg.kv_offload)
+            self.cache_ram_var.set(str(cfg.cache_ram))
+            self.kv_unified_var.set(cfg.kv_unified or "default")
+            self.cache_prompt_var.set(cfg.cache_prompt)
+            self.context_shift_var.set(cfg.context_shift)
+
             self.no_mmap_var.set(cfg.no_mmap)
             self.mlock_var.set(cfg.mlock)
+            self.api_key_var.set(cfg.api_key)
+            self.threads_http_var.set(str(cfg.threads_http))
+            self.cont_batching_var.set(cfg.cont_batching)
+
+            self.spec_type_var.set(cfg.spec_type)
+            self.model_draft_var.set(cfg.model_draft)
+            self.ngl_draft_var.set(str(cfg.ngl_draft))
+            self.lora_var.set(cfg.lora)
+            self.lora_scaled_var.set(cfg.lora_scaled)
+            self.mmproj_var.set(cfg.mmproj)
         finally:
             self._suspend = False
         self._update_pills()

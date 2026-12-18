@@ -31,24 +31,64 @@ class CommandBuilder:
 
         if config.model_path:
             add("-m", config.model_path)
+        if config.hf_repo.strip():
+            add("-hf", config.hf_repo.strip())
+        if config.model_url.strip():
+            add("--model-url", config.model_url.strip())
         if config.alias.strip():
             add("--alias", config.alias.strip())
         add("--host", config.host)
         add("--port", config.port)
+        if config.api_key.strip():
+            add("--api-key", config.api_key.strip())
+        if config.threads_http >= 0:
+            add("--threads-http", config.threads_http)
+
         add("--ctx-size", config.ctx_size)
+        fit = config.fit.strip().lower()
+        if fit and fit != "auto":
+            add("--fit", fit)
         add("-ngl", config.ngl)
+        rope_scaling = config.rope_scaling.strip().lower()
+        if rope_scaling and rope_scaling != "auto":
+            add("--rope-scaling", rope_scaling)
+        if config.rope_scale > 0:
+            add("--rope-scale", _fmt_float(config.rope_scale))
+        if config.n_cpu_moe > 0:
+            add("--n-cpu-moe", config.n_cpu_moe)
+        if config.cpu_moe:
+            add("--cpu-moe")
+
+        split_mode = config.split_mode.strip().lower()
+        if split_mode and split_mode != "auto":
+            add("--split-mode", split_mode)
+        if config.main_gpu != 0:
+            add("--main-gpu", config.main_gpu)
+        if config.tensor_split.strip():
+            add("--tensor-split", config.tensor_split.strip())
+
+        if config.load_mode or config.no_mmap or config.mlock:
+            # b13408 起 `--no-mmap` / `--mlock` 合并为 `--load-mode MODE`。
+            # 已知是旧版帮助时回退到旧开关；无法探测时按新版处理。
+            if supported_flags is not None and "--load-mode" not in supported_flags:
+                if config.no_mmap:
+                    add("--no-mmap")
+                if config.mlock:
+                    add("--mlock")
+            else:
+                add("--load-mode", config.effective_load_mode)
 
         add("--temp", _fmt_float(config.temp))
         add("--top-p", _fmt_float(config.top_p))
         add("--repeat-penalty", _fmt_float(config.repeat_penalty))
 
         if config.sampling == "mirostat":
-            add("--mirostat", 2)
+            add("--mirostat", int(config.mirostat_version or 2))
             add("--mirostat-lr", _fmt_float(config.mirostat_lr))
             add("--mirostat-ent", _fmt_float(config.mirostat_ent))
         elif config.sampling == "dry":
-            add("--dry-multiplier", "0.8")
-            add("--dry-base", "1.75")
+            add("--dry-multiplier", _fmt_float(config.dry_multiplier))
+            add("--dry-base", _fmt_float(config.dry_base))
         else:
             add("--top-k", config.top_k)
 
@@ -58,37 +98,78 @@ class CommandBuilder:
             add("--presence-penalty", _fmt_float(config.presence_penalty))
         if config.frequency_penalty:
             add("--frequency-penalty", _fmt_float(config.frequency_penalty))
+        if config.repeat_last_n != 64:
+            add("--repeat-last-n", config.repeat_last_n)
+        if config.samplers.strip():
+            add("--samplers", config.samplers.strip())
+        if config.n_predict != -1:
+            add("-n", config.n_predict)
+        if config.grammar.strip():
+            add("--grammar", config.grammar.strip())
+        if config.json_schema.strip():
+            add("--json-schema", config.json_schema.strip())
+        if config.seed != -1:
+            add("--seed", config.seed)
 
         add("--cache-type-k", config.cache_type_k)
         add("--cache-type-v", config.cache_type_v)
+        if not config.kv_offload:
+            add("--no-kv-offload")
+        if config.cache_ram != 8192:
+            add("--cache-ram", config.cache_ram)
+        if config.kv_unified == "on":
+            add("--kv-unified")
+        elif config.kv_unified == "off":
+            add("--no-kv-unified")
+        if config.context_shift:
+            add("--context-shift")
+        if not config.cache_prompt:
+            add("--no-cache-prompt")
+        if not config.cont_batching:
+            add("--no-cont-batching")
+
         # 新版本 llama.cpp 要求 `--flash-attn [on|off|auto]`，
         # 直接写 `--flash-attn` 会把后面的 `-np` 当成它的取值而报错。
         takes_value = value_flags is None or "--flash-attn" in value_flags
-        if config.flash_attn:
+        flash_mode = (
+            config.flash_attn_mode or ("on" if config.flash_attn else "off")
+        ).strip().lower()
+        if flash_mode == "on":
             if takes_value:
                 add("--flash-attn", "on")
             else:
                 add("--flash-attn")
-        elif takes_value and value_flags is not None:
-            # 新版默认 `auto` 可能自动开启；关闭时必须显式传 off。
-            add("--flash-attn", "off")
+        elif flash_mode == "off":
+            if takes_value and value_flags is not None:
+                # 新版默认 `auto` 可能自动开启；关闭时必须显式传 off。
+                add("--flash-attn", "off")
+        elif flash_mode == "auto" and takes_value:
+            add("--flash-attn", "auto")
+
         add("-np", config.parallel)
         add("-b", config.batch_size)
         add("-ub", config.ubatch_size)
-        if config.no_mmap or config.mlock:
-            # b13408 起 `--no-mmap` / `--mlock` 合并为 `--load-mode MODE`。
-            # 已知是旧版帮助时回退到旧开关；无法探测时按新版处理。
-            if supported_flags is not None and "--load-mode" not in supported_flags:
-                if config.no_mmap:
-                    add("--no-mmap")
-                if config.mlock:
-                    add("--mlock")
-            else:
-                add("--load-mode", config.load_mode)
         if config.threads:
             add("-t", config.threads)
-        if config.tensor_split.strip():
-            add("--tensor-split", config.tensor_split.strip())
+        if config.threads_batch:
+            add("--threads-batch", config.threads_batch)
+        if config.cpu_mask.strip():
+            add("--cpu-mask", config.cpu_mask.strip())
+        if config.cpu_range.strip():
+            add("--cpu-range", config.cpu_range.strip())
+
+        if config.spec_type.strip():
+            add("--spec-type", config.spec_type.strip())
+        if config.model_draft.strip():
+            add("--model-draft", config.model_draft.strip())
+        if config.ngl_draft >= 0:
+            add("--gpu-layers-draft", config.ngl_draft)
+        if config.lora.strip():
+            add("--lora", config.lora.strip())
+        if config.lora_scaled.strip():
+            add("--lora-scaled", config.lora_scaled.strip())
+        if config.mmproj.strip():
+            add("--mmproj", config.mmproj.strip())
         return argv
 
     def preview(self, config: LaunchConfig, **kwargs) -> str:

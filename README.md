@@ -1,4 +1,4 @@
-# llama-config v0.5
+# llama-config v0.6
 
 `llama-config` 是 llama.cpp / llama-server 的显存与性能优化闭环工具：
 **估算 → 调参 → 基准 → 历史 → 导出**。
@@ -14,6 +14,7 @@
 - **SQLite 历史库**：记录硬件指纹、模型指纹、参数、基准结果、llama.cpp 版本与时间；支持按模型 / 硬件查询最佳配置，并反哺估算器校准。
 - **AI 参数审计（可选）**：把脱敏后的最终参数、显存账本与校验结果交给本地 OpenAI 兼容端点，分析合理性；仅建议，不参与放行。
 - **模型兼容性诊断与升级**：启动失败时识别 `unknown model architecture`、`unsupported GGUF version` 等日志，提示当前版本与升级命令；GUI 可确认后调用 WinGet 升级，CLI 提供 `upgrade --check / --yes`。
+- **完整参数配置表**：按 llama.cpp 官方参数文档补齐模型加载、MoE / RoPE、采样与生成、KV / 缓存、服务与扩展参数；每个参数带悬停说明，点击 `?` 可打开完整参数文档并定位到对应参数。
 - **推荐解释**：显存账本、瓶颈、参数取舍、置信度、质量与 OOM 风险。
 - **配置导出**：llama-server 启动参数、shell 脚本、JSON。
 - **Tkinter 薄展示层**：保留原有可视化界面，与 core 解耦；指标名支持悬停解释，顶栏提供完整指标词典。
@@ -49,7 +50,7 @@ powershell -ExecutionPolicy Bypass -File .\build.ps1
 - `llama-config.exe`：双击直接启动图形界面（无控制台窗口）。
 - `llama-config-cli.exe`：命令行版本，用法与 `llama-config` 相同。
 
-脚本会自动安装 PyInstaller（如缺失），单文件打包，内置 Tkinter 与 psutil，无需目标机器安装 Python。
+脚本会自动安装 PyInstaller（如缺失），单文件打包，内置 Tkinter、psutil 与完整参数文档，无需目标机器安装 Python。
 
 ## CLI 闭环
 
@@ -155,7 +156,8 @@ tests/               core / CLI 单元测试
 ## 文档
 
 - [开发计划](docs/开发计划.md)：v0.1 范围、阶段与验收指标。
-- [实操指南 v0.5](docs/llama-config%20实操指南%20v0.2.md)：安装、CLI 闭环、AI 参数审计、模型兼容性诊断与升级、调参、基准与故障排查（文件名沿用 v0.2）。
+- [实操指南 v0.6](docs/llama-config%20实操指南%20v0.2.md)：安装、CLI 闭环、AI 参数审计、模型兼容性诊断与升级、完整参数配置、调参、基准与故障排查（文件名沿用 v0.2）。
+- [llama-server 参数](docs/llama-server%20参数.md)：GUI 参数表与完整参数文档的参考来源。
 - [方案 v0.2](docs/llama-config%20方案%20v0.2.md)：目标、指标与模块设计。
 - [交互原型](docs/原型.html)：界面参考。
 
