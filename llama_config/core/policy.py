@@ -167,7 +167,7 @@ class MemoryPolicyEngine:
     def quality_note(cache_type: str) -> tuple[str, str]:
         """返回 (等级, 说明)，供 UI 标注。"""
 
-        if cache_type == "q4_0":
+        if cache_type in ("q4_0", "iq4_nl"):
             return "high", "质量可能明显变化，仅在极端显存受限时使用。"
         if kv_factor(cache_type) < 1.0:
             return "low", "KV 精度降低，质量影响可忽略。"

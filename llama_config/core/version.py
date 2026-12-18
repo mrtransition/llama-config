@@ -14,8 +14,30 @@ import subprocess
 _CREATE_NO_WINDOW = 0x08000000 if os.name == "nt" else 0
 
 _VERSION_RE = re.compile(
-    r"(?:version|build)[:\s]+([0-9][0-9A-Za-z.\-+]+)", re.IGNORECASE
+    r"version:\s*([0-9][0-9A-Za-z.\-+]*)", re.IGNORECASE
 )
+_BUILD_INLINE_RE = re.compile(r"\(build\s*(\d+)", re.IGNORECASE)
+_BUILD_RE = re.compile(r"build[:\s]+(b?\d+)", re.IGNORECASE)
+
+
+def parse_version_text(text: str) -> str:
+    """从 `llama-server --version` 输出中提取可复现的版本标识。"""
+
+    match = _VERSION_RE.search(text)
+    if match:
+        version = match.group(1)
+        build = _BUILD_INLINE_RE.search(text)
+        if build:
+            return f"{version} (build {build.group(1)})"
+        return version
+    match = _BUILD_RE.search(text)
+    if match:
+        return match.group(1).strip()
+    for line in text.splitlines():
+        stripped = line.strip()
+        if stripped.lower().startswith(("version", "build")):
+            return stripped
+    return ""
 
 
 def _run(binary: str, args: list[str], timeout: float = 6.0) -> str:
@@ -42,11 +64,7 @@ def detect_llama_version(server_path: str = "llama-server") -> str:
         text = _run(binary, args)
         if not text:
             continue
-        match = _VERSION_RE.search(text)
-        if match:
-            return match.group(1).strip()
-        for line in text.splitlines():
-            stripped = line.strip()
-            if stripped.lower().startswith(("version", "build")):
-                return stripped
+        version = parse_version_text(text)
+        if version:
+            return version
     return ""

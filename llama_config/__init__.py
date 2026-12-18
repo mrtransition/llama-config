@@ -1,7 +1,13 @@
 """llama-config：可视化配置 llama.cpp，显式化省内存杠杆。"""
 
-__version__ = "0.3.0"
+__version__ = "0.4.0"
 
+from .core.ai_audit import (  # noqa: F401
+    AIAuditResult,
+    AIFinding,
+    OpenAICompatAuditAdapter,
+    build_audit_context,
+)
 from .core.config import (  # noqa: F401
     BenchmarkMetrics,
     BenchmarkResult,
@@ -40,6 +46,8 @@ from .core.version import detect_llama_version  # noqa: F401
 
 __all__ = [
     "__version__",
+    "AIAuditResult",
+    "AIFinding",
     "AppService",
     "AppState",
     "AutoOptimizer",
@@ -59,6 +67,7 @@ __all__ = [
     "MemoryPolicyEngine",
     "ModelInfo",
     "OllamaBaselineEstimate",
+    "OpenAICompatAuditAdapter",
     "OptimizationResult",
     "PolicyRecommendation",
     "ProcessState",
@@ -70,5 +79,6 @@ __all__ = [
     "Trial",
     "ValidationResult",
     "VramEstimator",
+    "build_audit_context",
     "detect_llama_version",
 ]

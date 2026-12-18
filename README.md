@@ -1,4 +1,4 @@
-# llama-config v0.3
+# llama-config v0.4
 
 `llama-config` 是 llama.cpp / llama-server 的显存与性能优化闭环工具：
 **估算 → 调参 → 基准 → 历史 → 导出**。
@@ -7,14 +7,15 @@
 
 ## 功能
 
-- **CLI 闭环**：`estimate / recommend / benchmark / history / export`，所有命令支持 `--json`。
+- **CLI 闭环**：`estimate / recommend / benchmark / history / audit / export`，所有命令支持 `--json`。
 - **显存账本**：权重 + KV + compute + overhead 分项估算，输出置信区间、置信度与瓶颈判断。
 - **自动调参 MVP**：网格搜索 + 估算剪枝，候选数 ≤50；子进程隔离、超时、OOM / 启动失败捕获、停止回滚、最终配置稳定性复测。
 - **基准测试**：TTFT、tokens/s、显存峰值、RSS 峰值；支持 warmup、重复 ≥3 次、均值 / 中位数 / 标准差。
 - **SQLite 历史库**：记录硬件指纹、模型指纹、参数、基准结果、llama.cpp 版本与时间；支持按模型 / 硬件查询最佳配置，并反哺估算器校准。
+- **AI 参数审计（可选）**：把脱敏后的最终参数、显存账本与校验结果交给本地 OpenAI 兼容端点，分析合理性；仅建议，不参与放行。
 - **推荐解释**：显存账本、瓶颈、参数取舍、置信度、质量与 OOM 风险。
 - **配置导出**：llama-server 启动参数、shell 脚本、JSON。
-- **Tkinter 薄展示层**：保留原有可视化界面，与 core 解耦。
+- **Tkinter 薄展示层**：保留原有可视化界面，与 core 解耦；指标名支持悬停解释，顶栏提供完整指标词典。
 
 ## 安装与运行
 
@@ -35,6 +36,19 @@ llama-config --version
 ```bash
 pip install -e ".[perf]"   # psutil：更准确的进程 RSS 采样
 ```
+
+### 打包为 exe
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\build.ps1
+```
+
+产物在 `dist/`：
+
+- `llama-config.exe`：双击直接启动图形界面（无控制台窗口）。
+- `llama-config-cli.exe`：命令行版本，用法与 `llama-config` 相同。
+
+脚本会自动安装 PyInstaller（如缺失），单文件打包，内置 Tkinter 与 psutil，无需目标机器安装 Python。
 
 ## CLI 闭环
 
@@ -57,11 +71,18 @@ llama-config benchmark --model model.gguf --url http://127.0.0.1:8080 --repeat 1
 llama-config history list --model model.gguf --json
 llama-config history best --model model.gguf --objective max_tps --current-hardware --json
 
-# 6. 导出
+# 6. 审计最终参数（确定性校验 + 可选 AI 合理性分析）
+llama-config audit --model model.gguf --ctx 32768 --ngl 32 --json
+llama-config audit --model model.gguf --from-history --ai \
+  --ai-endpoint http://127.0.0.1:8080/v1/chat/completions --json
+
+# 7. 导出
 llama-config export --model model.gguf --format llama-server
 llama-config export --model model.gguf --format shell --out run.sh
 llama-config export --model model.gguf --format json
 ```
+
+`audit` 默认只跑确定性校验；加 `--ai` 才会调用本地 OpenAI 兼容端点。AI 结果标记为 advisory，默认不改变退出码；需要把 AI `danger` 视为失败时加 `--strict-ai`。默认只允许 localhost 端点，远程端点必须显式加 `--allow-remote-ai`。
 
 目标：
 
@@ -74,6 +95,7 @@ llama-config export --model model.gguf --format json
 ## 数据与隐私
 
 - 默认本地运行，不上传模型、路径、基准或历史数据。
+- AI 审计默认关闭；启用后只发送脱敏参数（不含模型路径、服务地址、alias），且默认仅允许 localhost 端点。
 - 历史库默认位于 `~/.llama-config/history.sqlite3`。
 - 预设位于系统配置目录下的 `llama-config/presets.toml`。
 - 路径参数通过 argv 列表传递给子进程，不经过 shell 拼接，避免命令注入。
@@ -84,7 +106,7 @@ llama-config export --model model.gguf --format json
 |---|---|
 | OS | Windows、Linux、macOS（Python 3.11+） |
 | GPU | NVIDIA CUDA（`nvidia-smi`）、AMD ROCm（`rocm-smi`）、Apple Metal；无 GPU 时按 CPU 估算 |
-| llama.cpp | 通过 `llama-server --version` 记录版本；通过 `--help` 探测参数能力，未知时不做兼容性阻断 |
+| llama.cpp | 通过 `llama-server --version` 记录版本与 build 号；通过 `--help` 探测参数能力，未知时不做兼容性阻断。已适配 b13408：`--load-mode`（替代 `--no-mmap` / `--mlock`）、`--flash-attn on/off`、新增 KV 精度（`f8_e4m3`、`iq4_nl` 等） |
 | 基准复现 | 历史库记录 OS、GPU 驱动版本、llama.cpp 版本、硬件与模型指纹 |
 | 基准 | 需要可运行的 `llama-server`；无 GPU 的 CI 只跑单测与估算回归 |
 
@@ -97,6 +119,7 @@ llama_config/
   cli.py             CLI 闭环入口
   core/
     config.py        数据模型（LaunchConfig / EstimateResult / ...）
+    ai_audit.py      AI 参数审计（脱敏上下文 / OpenAI 兼容适配器）
     gguf.py          GGUF header 解析
     hardware.py      GPU / RAM / CPU 检测
     estimator.py     显存估算、置信区间与校准
@@ -123,7 +146,7 @@ tests/               core / CLI 单元测试
 ## 文档
 
 - [开发计划](docs/开发计划.md)：v0.1 范围、阶段与验收指标。
-- [实操指南 v0.2](docs/llama-config%20实操指南%20v0.2.md)：安装、选模型、调参、启动、基准与故障排查。
+- [实操指南 v0.4](docs/llama-config%20实操指南%20v0.2.md)：安装、CLI 闭环、AI 参数审计、调参、基准与故障排查（文件名沿用 v0.2）。
 - [方案 v0.2](docs/llama-config%20方案%20v0.2.md)：目标、指标与模块设计。
 - [交互原型](docs/原型.html)：界面参考。
 
@@ -133,7 +156,7 @@ tests/               core / CLI 单元测试
 python -m unittest discover -s tests -v
 ```
 
-覆盖 GGUF 解析、显存估算与置信区间、策略收敛、校验阻断、命令行构建、TOML 预设、进程状态机、基准与 SSE 解析、SQLite 历史与校准、自动调参剪枝 / OOM / 回滚 / 稳定性复测、推荐解释、CLI 五个命令与 `--json`。
+覆盖 GGUF 解析、显存估算与置信区间、策略收敛、校验阻断、命令行构建、TOML 预设、进程状态机、基准与 SSE 解析、SQLite 历史与校准、自动调参剪枝 / OOM / 回滚 / 稳定性复测、推荐解释、AI 审计脱敏与响应解析、CLI 六个命令与 `--json`。
 
 ## 设计约束
 
@@ -141,4 +164,5 @@ python -m unittest discover -s tests -v
 - 估算值标注为“建议值”，真实峰值以 `BenchmarkHarness` 实测为准；历史样本会反哺校准系数。
 - 预览命令、实际 `Popen` 与导出共用 `CommandBuilder.build_argv`，不存在多套拼接逻辑。
 - 自动调参每次试验使用独立子进程，失败或结束后停止进程回滚。
+- AI 审计只做建议：确定性 `Validator` 仍是唯一阻断器；AI 输入脱敏，默认仅 localhost，远程需显式开关。
 - 停止后对比启动前基线，GPU 显存 / 主要 RSS 应回到 ±5%。

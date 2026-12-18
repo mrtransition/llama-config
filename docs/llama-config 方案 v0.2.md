@@ -75,7 +75,7 @@ Ollama 默认方式的内存与效率特征可归纳为：
 | `--ngl` | 硬件感知推荐区间 | 控制权重与 KV 的 GPU/CPU 分布 | 显存估算 + FULL_GPU/HYBRID/OOM 分类 |
 | `-b` / `-ub` | 默认 `2048 / 512`，标注“峰值内存敏感” | ubatch 线性影响 CPU compute buffer 和瞬时显存 | 进阶层暴露 + 估算影响提示 |
 | 常驻策略 | **显式启动/停止**；退出清理 | 避免后台占显存；对标 Ollama `keep_alive` | 进程状态机 + 退出释放校验 |
-| `--no-mmap` / `--mlock` | 默认 mmap；`mlock` 默认关闭 | `--mlock` 将模型永久钉在物理 RAM，与“省内存”目标冲突；`--no-mmap` 绕过 page cache 换稳定峰值 | 专家层暴露，附行为说明 |
+| `--load-mode`（旧 `--no-mmap` / `--mlock`） | 默认 mmap；`mlock` 默认关闭 | `mlock` 将模型永久钉在物理 RAM，与“省内存”目标冲突；`none` 绕过 page cache 换稳定峰值 | 专家层暴露，附行为说明；按 `--help` 自动兼容新旧版本 |
 
 **默认策略的设计原则：** 任何省内存选项如果**不引入质量风险**（q8_0 KV、flash-attn、单并发、显式 ctx），默认启用；如果**可能影响质量或兼容性**（q4_0 KV、激进 ctx 压缩），默认关闭但在 UI 中高亮推荐并说明代价。
 

@@ -39,6 +39,7 @@ from llama_config.core.presets import PresetStore
 from llama_config.core.process import ProcessManager
 from llama_config.core.service import AppService
 from llama_config.core.validator import Validator
+from llama_config.core.version import parse_version_text
 
 
 # ---------------------------------------------------------------------------
@@ -295,6 +296,25 @@ class ValidatorTests(unittest.TestCase):
         )
         self.assertIn("flags-unsupported", {i.code for i in result.items})
 
+    def test_new_kv_types_accepted(self):
+        for kv in ("f8_e4m3", "iq4_nl", "bf16"):
+            codes = self.codes(base_config(cache_type_k=kv, cache_type_v=kv))
+            self.assertNotIn("kv-unknown", codes, kv)
+
+    def test_load_mode_flag_used_with_new_help(self):
+        cfg = base_config(no_mmap=True, mlock=True)
+        used = Validator._used_flags(cfg, {"--load-mode"})
+        self.assertIn("--load-mode", used)
+        self.assertNotIn("--no-mmap", used)
+        self.assertNotIn("--mlock", used)
+
+    def test_legacy_flags_used_with_old_help(self):
+        cfg = base_config(no_mmap=True, mlock=True)
+        used = Validator._used_flags(cfg, {"--no-mmap", "--mlock"})
+        self.assertIn("--no-mmap", used)
+        self.assertIn("--mlock", used)
+        self.assertNotIn("--load-mode", used)
+
 
 class CommandTests(unittest.TestCase):
     def test_argv_contains_core_levers(self):
@@ -327,6 +347,50 @@ class CommandTests(unittest.TestCase):
         argv = CommandBuilder().build_argv(base_config(), value_flags=set())
         idx = argv.index("--flash-attn")
         self.assertEqual(argv[idx + 1], "-np")
+
+    def test_flash_attn_off_explicit_for_new_help(self):
+        argv = CommandBuilder().build_argv(
+            base_config(flash_attn=False), value_flags={"--flash-attn"}
+        )
+        idx = argv.index("--flash-attn")
+        self.assertEqual(argv[idx + 1], "off")
+
+    def test_flash_attn_off_omitted_for_old_help(self):
+        argv = CommandBuilder().build_argv(
+            base_config(flash_attn=False), value_flags=set()
+        )
+        self.assertNotIn("--flash-attn", argv)
+
+    def test_load_mode_emitted_for_new_help(self):
+        argv = CommandBuilder().build_argv(
+            base_config(no_mmap=True), supported_flags={"--load-mode"}
+        )
+        idx = argv.index("--load-mode")
+        self.assertEqual(argv[idx + 1], "none")
+        self.assertNotIn("--no-mmap", argv)
+
+    def test_load_mode_mmap_mlock_mapping(self):
+        argv = CommandBuilder().build_argv(
+            base_config(mlock=True), supported_flags={"--load-mode"}
+        )
+        idx = argv.index("--load-mode")
+        self.assertEqual(argv[idx + 1], "mmap+mlock")
+
+    def test_load_mode_both_maps_to_mlock(self):
+        argv = CommandBuilder().build_argv(
+            base_config(no_mmap=True, mlock=True), supported_flags={"--load-mode"}
+        )
+        idx = argv.index("--load-mode")
+        self.assertEqual(argv[idx + 1], "mlock")
+
+    def test_legacy_mmap_flags_for_old_help(self):
+        argv = CommandBuilder().build_argv(
+            base_config(no_mmap=True, mlock=True),
+            supported_flags={"--no-mmap", "--mlock"},
+        )
+        self.assertIn("--no-mmap", argv)
+        self.assertIn("--mlock", argv)
+        self.assertNotIn("--load-mode", argv)
 
     def test_alias_flag_is_emitted(self):
         argv = CommandBuilder().build_argv(base_config(alias="qwen2.5-coder:7b"))
@@ -410,6 +474,18 @@ class OllamaLocalTests(unittest.TestCase):
         )
 
 
+class VersionTests(unittest.TestCase):
+    def test_new_format_keeps_build_number(self):
+        text = "version: 1.2.0-dev (build 13408, commit 7dcd1aff8)"
+        self.assertEqual(parse_version_text(text), "1.2.0-dev (build 13408)")
+
+    def test_old_format_build(self):
+        self.assertEqual(parse_version_text("build: b10448 (abc)"), "b10448")
+
+    def test_missing_version_returns_empty(self):
+        self.assertEqual(parse_version_text("no version here"), "")
+
+
 class HelpParserTests(unittest.TestCase):
     def test_value_flags_are_distinguished_from_switches(self):
         text = """
@@ -425,6 +501,12 @@ class HelpParserTests(unittest.TestCase):
         self.assertIn("-ngl", values)
         self.assertIn("--gpu-layers", values)
         self.assertNotIn("--verbose", values)
+
+    def test_load_mode_is_value_flag(self):
+        text = "-lm,   --load-mode MODE                 model loading mode\n"
+        values = HelpParser._parse_value_flags(text)
+        self.assertIn("--load-mode", values)
+        self.assertIn("-lm", values)
 
 
 # ---------------------------------------------------------------------------

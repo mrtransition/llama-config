@@ -23,19 +23,29 @@ from .config import (
 )
 
 KV_FACTORS: dict[str, float] = {
+    "f32": 2.0,
     "f16": 1.0,
     "bf16": 1.0,
-    "f32": 2.0,
+    "f8_e4m3": 0.5,
     "q8_0": 0.5,
     "q5_1": 0.375,
     "q5_0": 0.3125,
     "q4_1": 0.3125,
     "q4_0": 0.25,
+    "iq4_nl": 0.28125,
 }
+
+# 与 b13408 `--cache-type-k/v` 的 allowed values 对齐，供 UI 下拉使用。
+KV_OPTIONS: tuple[str, ...] = (
+    "f16", "bf16", "f8_e4m3", "q8_0", "q5_1", "q5_0", "q4_1", "q4_0", "iq4_nl",
+)
 
 KV_LABELS: dict[str, str] = {
     "f16": "f16 · 质量优先",
+    "bf16": "bf16 · 与 f16 占用相同",
+    "f8_e4m3": "f8_e4m3 · KV 约减半",
     "q8_0": "q8_0 · KV 约减半，质量影响可忽略",
+    "iq4_nl": "iq4_nl · KV 约 1/4，质量可能变化",
     "q4_0": "q4_0 · KV 约 1/4，质量可能明显变化",
 }
 

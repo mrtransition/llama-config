@@ -65,7 +65,10 @@ class Validator:
         if kt != vt:
             add(CheckLevel.WARN, "kv-mismatch", "K / V cache 精度不一致，通常不需要这样配置。")
         for name, ct in (("-ctk", kt), ("-ctv", vt)):
-            if ct not in {"f16", "bf16", "f32", "q8_0", "q5_1", "q5_0", "q4_1", "q4_0"}:
+            if ct not in {
+                "f32", "f16", "bf16", "f8_e4m3",
+                "q8_0", "q5_1", "q5_0", "q4_1", "q4_0", "iq4_nl",
+            }:
                 add(CheckLevel.DANGER, "kv-unknown", f"{name} 精度 {ct} 不受支持。")
         if (kt != "f16" or vt != "f16") and not config.flash_attn:
             add(
@@ -111,10 +114,14 @@ class Validator:
             add(
                 CheckLevel.WARN,
                 "mlock-conflict",
-                "--mlock 会把模型钉在物理 RAM，与省内存目标冲突，可能导致系统换页异常。",
+                "--load-mode mlock 会把模型钉在物理 RAM，与省内存目标冲突，可能导致系统换页异常。",
             )
         if config.no_mmap and config.mlock:
-            add(CheckLevel.WARN, "mlock-nommap", "--no-mmap 与 --mlock 同时启用通常没有必要。")
+            add(
+                CheckLevel.WARN,
+                "mlock-nommap",
+                "同时禁用 mmap 并锁定内存通常没有必要，新版会合并为 --load-mode mlock。",
+            )
 
         # --- tensor split ---
         if config.tensor_split.strip():
@@ -179,7 +186,7 @@ class Validator:
 
         # --- --help 能力校验 ---
         if supported_flags:
-            used = self._used_flags(config)
+            used = self._used_flags(config, supported_flags)
             missing = sorted(flag for flag in used if flag not in supported_flags)
             if missing:
                 add(
@@ -209,7 +216,9 @@ class Validator:
         return True, ""
 
     @staticmethod
-    def _used_flags(config: LaunchConfig) -> list[str]:
+    def _used_flags(
+        config: LaunchConfig, supported_flags: set[str] | None = None
+    ) -> list[str]:
         flags = ["-m", "--host", "--port", "--ctx-size", "-ngl",
                  "--cache-type-k", "--cache-type-v", "--flash-attn", "-np",
                  "-b", "-ub", "--temp", "--top-p", "--repeat-penalty"]
@@ -220,10 +229,14 @@ class Validator:
         else:
             flags += ["--top-k"]
         flags += ["--min-p", "--typical", "--presence-penalty", "--frequency-penalty"]
-        if config.no_mmap:
-            flags.append("--no-mmap")
-        if config.mlock:
-            flags.append("--mlock")
+        if config.no_mmap or config.mlock:
+            if supported_flags is not None and "--load-mode" in supported_flags:
+                flags.append("--load-mode")
+            else:
+                if config.no_mmap:
+                    flags.append("--no-mmap")
+                if config.mlock:
+                    flags.append("--mlock")
         if config.tensor_split.strip():
             flags.append("--tensor-split")
         if config.alias.strip():

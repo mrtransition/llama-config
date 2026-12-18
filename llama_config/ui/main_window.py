@@ -1,4 +1,4 @@
-"""主窗口：llama-config v0.2 的可视化配置界面。"""
+"""主窗口：llama-config v0.4 的可视化配置界面。"""
 
 from __future__ import annotations
 
@@ -11,6 +11,7 @@ from tkinter import filedialog, messagebox, simpledialog, ttk
 
 from ..core.benchmark import load_result, save_result
 from ..core.config import CheckLevel, FitStatus, ProcessState
+from ..core.estimator import KV_OPTIONS, kv_factor
 from ..core.gguf import scan_directory
 from ..core.guard import port_in_use
 from ..core.service import AppService, AppState
@@ -21,6 +22,7 @@ from .theme import (
     Collapsible,
     Meter,
     ScrollFrame,
+    Tooltip,
     button,
     checkbutton,
     entry,
@@ -39,6 +41,41 @@ GOALS = [
     ("memory", "省内存优先"),
     ("balanced", "均衡"),
     ("quality", "质量优先"),
+]
+
+METRIC_HELP_SECTIONS = [
+    ("硬件概览", [
+        ("GPU", "检测到的显卡名称与后端（CUDA / ROCm / Metal / CPU）。多卡时合并显示。"),
+        ("VRAM", "显卡显存总量；显存条和适配判断都以它为上限。"),
+        ("系统内存", "主机 RAM；CPU 权重、mmap page cache 和系统进程都会占用。"),
+        ("CPU", "逻辑核心数。线程设为 0 表示交给 llama.cpp 自动决定。"),
+    ]),
+    ("显存估算", [
+        ("适配状态", "FULL_GPU 表示估算可全量驻留 GPU；HYBRID 表示部分层在 CPU；OOM 表示估算超出显存。"),
+        ("显存条", "绿色是当前配置估算，红色虚线是 92% 显存预算；超过虚线会提示风险。"),
+        ("权重 GPU", "模型权重中卸载到 GPU 的部分，随 -ngl 变化。"),
+        ("KV GPU（含并发）", "KV cache 在 GPU 上的占用，随 ctx、KV 精度和并发槽位变化。"),
+        ("GPU 总估算", "权重 GPU + KV GPU + compute / overhead；这是建议值，不是实测峰值。"),
+        ("CPU 权重", "留在 CPU 的权重；越多通常越慢，但能降低显存压力。"),
+        ("推荐 -ngl", "在 92% 显存预算内建议卸载到 GPU 的层数。"),
+    ]),
+    ("推荐与对比", [
+        ("省内存推荐", "根据目标模式生成的参数调整建议；不会自动修改参数，需点“一键应用推荐”。"),
+        ("Ollama 典型", "按 f16 KV、np=2、常驻的典型默认估算的显存基线。"),
+        ("显存节省", "当前配置相对 Ollama 典型基线的显存节省比例。"),
+    ]),
+    ("基准指标", [
+        ("TTFT", "首 token 延迟（Time To First Token），越低越好。"),
+        ("tokens/s", "生成吞吐，越高越好；与模型、上下文、硬件和采样参数相关。"),
+        ("显存峰值", "基准期间全局 GPU 显存峰值，可能包含其它进程。"),
+        ("标准差 / 样本", "多次重复之间的波动；标准差越大，结果越不稳定。"),
+    ]),
+    ("校验与复现", [
+        ("danger", "确定性校验的阻断项，默认阻止启动；确认后可强制启动。"),
+        ("warn", "风险提示，不阻断启动，但建议结合估算和实测确认。"),
+        ("ok", "未发现已知冲突。"),
+        ("驱动 / OS / 版本", "影响兼容性与复现；基准历史会记录这些信息。"),
+    ]),
 ]
 
 
@@ -61,7 +98,7 @@ class MainWindow:
 
         self._create_vars()
         setup_theme(root)
-        root.title("llama-config v0.2 · 省内存 / 高效配置")
+        root.title("llama-config v0.4 · 省内存 / 高效配置")
         root.geometry("1500x960")
         root.minsize(1180, 720)
         root.protocol("WM_DELETE_WINDOW", self._on_close)
@@ -173,7 +210,7 @@ class MainWindow:
         brand = tk.Frame(bar, bg=COLORS["panel"])
         brand.grid(row=0, column=0, sticky="w")
         label(brand, "llama-config", size=13, bold=True).pack(side="left")
-        label(brand, "v0.2 · 省内存 / 高效配置", size=8, color="muted").pack(
+        label(brand, "v0.4 · 省内存 / 高效配置", size=8, color="muted").pack(
             side="left", padx=(8, 0), pady=(3, 0)
         )
 
@@ -202,6 +239,7 @@ class MainWindow:
         self.preset_combo.pack(side="left", padx=(0, 8))
         self.preset_combo.bind("<<ComboboxSelected>>", self._on_preset_selected)
 
+        self._btn(controls, "指标说明", self._show_metric_help).pack(side="left", padx=(0, 6))
         self._btn(controls, "检测硬件", self._detect_hardware).pack(side="left", padx=(0, 6))
         self._btn(controls, "保存预设", self._save_preset).pack(side="left", padx=(0, 10))
 
@@ -215,6 +253,65 @@ class MainWindow:
 
     def _btn(self, parent, text, command, *, primary=False, small=False):
         return button(parent, text, command, primary=primary, small=small)
+
+    def _metric_label(self, parent, text, tip, *, bg="panel", size=8, color="muted"):
+        holder = tk.Frame(parent, bg=COLORS[bg])
+        name = label(holder, text, size=size, color=color, bg=bg)
+        name.pack(side="left")
+        mark = tk.Label(
+            holder, text="?", font=("TkDefaultFont", 7, "bold"),
+            fg=COLORS["accent"], bg=COLORS[bg], cursor="hand2", padx=1,
+        )
+        mark.pack(side="left", padx=(3, 0))
+        Tooltip(name, tip)
+        Tooltip(mark, tip)
+        return holder
+
+    def _tip(self, widget, text: str) -> None:
+        Tooltip(widget, text)
+
+    def _show_metric_help(self) -> None:
+        win = tk.Toplevel(self.root)
+        win.title("指标说明")
+        win.configure(bg=COLORS["bg"])
+        win.geometry("640x680")
+        win.minsize(500, 420)
+        win.transient(self.root)
+
+        footer = tk.Frame(win, bg=COLORS["bg"])
+        footer.pack(side="bottom", fill="x", padx=12, pady=(0, 12))
+        button(footer, "关闭", win.destroy, small=True).pack(side="right")
+
+        body = tk.Frame(win, bg=COLORS["bg"])
+        body.pack(fill="both", expand=True, padx=12, pady=12)
+        text = tk.Text(
+            body, bg=COLORS["panel"], fg=COLORS["text2"], relief="flat", bd=0,
+            highlightthickness=1, highlightbackground=COLORS["border"],
+            wrap="word", padx=16, pady=12, spacing1=2, spacing3=2,
+        )
+        scroll = ttk.Scrollbar(body, orient="vertical", command=text.yview)
+        text.configure(yscrollcommand=scroll.set)
+        text.pack(side="left", fill="both", expand=True)
+        scroll.pack(side="right", fill="y")
+
+        text.tag_configure(
+            "h", foreground=COLORS["accent"],
+            font=("TkDefaultFont", 10, "bold"), spacing1=9, spacing3=3,
+        )
+        text.tag_configure(
+            "b", foreground=COLORS["text2"], font=("TkDefaultFont", 9),
+            lmargin1=8, lmargin2=8,
+        )
+        text.tag_configure(
+            "n", foreground=COLORS["muted"], font=("TkDefaultFont", 8),
+            lmargin1=8, lmargin2=8, spacing3=2,
+        )
+        for title, items in METRIC_HELP_SECTIONS:
+            text.insert("end", title + "\n", "h")
+            for name, desc in items:
+                text.insert("end", f"{name}：", "b")
+                text.insert("end", desc + "\n", "n")
+        text.configure(state="disabled")
 
     # ==================================================================
     # 布局
@@ -316,11 +413,7 @@ class MainWindow:
         kv_box = self._field(form, 1, 0, "KV cache 精度  -ctk / -ctv", self.kv_hint_var)
         self.kv_combo = ttk.Combobox(
             kv_box, textvariable=self.kv_var, state="readonly", width=36,
-            values=[
-                "f16",
-                "q8_0",
-                "q4_0",
-            ],
+            values=list(KV_OPTIONS),
             font=("TkDefaultFont", 9),
         )
         self.kv_combo.pack(fill="x")
@@ -435,13 +528,15 @@ class MainWindow:
 
         check_row = tk.Frame(form, bg=COLORS["panel"])
         check_row.grid(row=(len(specs) // 2) + 1, column=0, columnspan=2, sticky="ew", pady=4)
-        checkbutton(check_row, "禁用 mmap  --no-mmap", self.no_mmap_var).pack(
+        checkbutton(check_row, "禁用 mmap  --load-mode none", self.no_mmap_var).pack(
             side="left", padx=(0, 18)
         )
-        checkbutton(check_row, "锁定内存  --mlock", self.mlock_var).pack(side="left")
+        checkbutton(check_row, "锁定内存  --load-mode mmap+mlock", self.mlock_var).pack(
+            side="left"
+        )
         label(
             form,
-            "--mlock 会将模型永久钉在物理 RAM，与“省内存”目标冲突，默认关闭。",
+            "新版以 --load-mode 取代 --no-mmap / --mlock；锁定内存与“省内存”目标冲突，默认关闭。",
             size=8, color="muted2",
         ).grid(row=(len(specs) // 2) + 2, column=0, columnspan=2, sticky="w")
 
@@ -451,17 +546,19 @@ class MainWindow:
     def _build_hardware_card(self, parent) -> None:
         card = Card(parent, "硬件概览", "自动检测")
         card.pack(fill="x", padx=(0, 12), pady=(10, 0))
-        for name, var in (
-            ("GPU", self.hw_gpu_var),
-            ("VRAM", self.hw_vram_var),
-            ("系统内存", self.hw_ram_var),
-            ("CPU", self.hw_cpu_var),
+        for name, var, tip in (
+            ("GPU", self.hw_gpu_var, "检测到的显卡名称与后端；多卡时合并显示。"),
+            ("VRAM", self.hw_vram_var, "显卡显存总量；显存条和适配判断以它为上限。"),
+            ("系统内存", self.hw_ram_var, "主机 RAM；CPU 权重与 mmap page cache 会占用。"),
+            ("CPU", self.hw_cpu_var, "逻辑核心数；线程 0 表示交给 llama.cpp 自动决定。"),
         ):
             row = tk.Frame(card.body, bg=COLORS["panel"])
             row.pack(fill="x", pady=2)
-            label(row, name, size=8, color="muted").pack(side="left")
-            label(row, "", size=9, bold=True).pack(side="right")
-            row.winfo_children()[-1].configure(textvariable=var, anchor="e")
+            self._metric_label(row, name, tip).pack(side="left")
+            value = label(row, "", size=9, bold=True)
+            value.pack(side="right")
+            value.configure(textvariable=var, anchor="e")
+            self._tip(value, tip)
         tk.Frame(card.body, bg=COLORS["border"], height=1).pack(fill="x", pady=(7, 6))
         label(card.body, "", size=8, color="muted2", wraplength=390, justify="left").pack(
             anchor="w"
@@ -478,41 +575,71 @@ class MainWindow:
 
         row = tk.Frame(card.body, bg=COLORS["panel"])
         row.pack(fill="x")
-        label(row, "适配状态", size=8, color="muted").pack(side="left")
+        fit_tip = (
+            "FULL_GPU：估算可全量驻留 GPU；HYBRID：部分层留在 CPU；"
+            "OOM：估算超出显存。"
+        )
+        self._metric_label(row, "适配状态", fit_tip).pack(side="left")
         self.fit_badge = tk.Label(
             row, text="—", font=("TkDefaultFont", 8, "bold"),
             bg=COLORS["ok_bg"], fg=COLORS["ok"], padx=8, pady=2,
         )
         self.fit_badge.pack(side="right")
         self.fit_badge.configure(textvariable=self.fit_badge_var)
+        self._tip(self.fit_badge, fit_tip)
 
         self.vram_meter = Meter(card.body, height=10)
         self.vram_meter.pack(fill="x", pady=(8, 4))
+        meter_tip = (
+            "绿色是当前配置估算，红色虚线是 92% 显存预算；"
+            "超过虚线说明显存余量偏小。"
+        )
+        self._tip(self.vram_meter, meter_tip)
         meta = tk.Frame(card.body, bg=COLORS["panel"])
         meta.pack(fill="x")
-        label(meta, "", size=8, color="muted").pack(side="left")
-        meta.winfo_children()[-1].configure(textvariable=self.vram_text_var)
-        label(meta, "", size=8, color="muted").pack(side="right")
-        meta.winfo_children()[-1].configure(textvariable=self.vram_pct_var)
+        vram_text = label(meta, "", size=8, color="muted")
+        vram_text.pack(side="left")
+        vram_text.configure(textvariable=self.vram_text_var)
+        self._tip(vram_text, "当前配置估算显存 / 显卡显存总量。")
+        vram_pct = label(meta, "", size=8, color="muted")
+        vram_pct.pack(side="right")
+        vram_pct.configure(textvariable=self.vram_pct_var)
+        self._tip(vram_pct, "当前配置估算占显卡显存的比例。")
 
         grid = tk.Frame(card.body, bg=COLORS["panel"])
         grid.pack(fill="x", pady=(7, 0))
         for col in (0, 1):
             grid.grid_columnconfigure(col, weight=1, uniform="est")
         cells = [
-            ("权重 GPU", self.weight_gpu_var),
-            ("KV GPU（含并发）", self.kv_gpu_var),
-            ("GPU 总估算", self.gpu_total_var),
-            ("CPU 权重", self.cpu_weight_var),
+            (
+                "权重 GPU", self.weight_gpu_var,
+                "模型权重中卸载到 GPU 的部分，随 -ngl 变化。",
+            ),
+            (
+                "KV GPU（含并发）", self.kv_gpu_var,
+                "KV cache 在 GPU 上的占用，随 ctx、KV 精度和并发槽位变化。",
+            ),
+            (
+                "GPU 总估算", self.gpu_total_var,
+                "权重 GPU + KV GPU + compute / overhead；建议值，以实测为准。",
+            ),
+            (
+                "CPU 权重", self.cpu_weight_var,
+                "留在 CPU 的权重；越多通常越慢，但能降低显存压力。",
+            ),
         ]
-        for i, (name, var) in enumerate(cells):
+        for i, (name, var, tip) in enumerate(cells):
             box = tk.Frame(grid, bg=COLORS["panel3"], padx=8, pady=5,
                            highlightthickness=1, highlightbackground=COLORS["border"])
             box.grid(row=i // 2, column=i % 2, sticky="ew", padx=(0 if i % 2 == 0 else 4, 0),
                      pady=(0, 4))
-            label(box, name, size=7, color="muted", bg="panel3").pack(anchor="w")
-            label(box, "", size=9, bold=True, bg="panel3").pack(anchor="w")
-            box.winfo_children()[-1].configure(textvariable=var)
+            self._metric_label(
+                box, name, tip, bg="panel3", size=7
+            ).pack(anchor="w")
+            value = label(box, "", size=9, bold=True, bg="panel3")
+            value.pack(anchor="w")
+            value.configure(textvariable=var)
+            self._tip(value, tip)
 
         self.rec_line = tk.Label(
             card.body, text="", font=("TkDefaultFont", 8),
@@ -521,6 +648,10 @@ class MainWindow:
         )
         self.rec_line.pack(fill="x", pady=(4, 0))
         self.rec_line.configure(textvariable=self.rec_line_var)
+        self._tip(
+            self.rec_line,
+            "在 92% 显存预算内建议的 -ngl；括号内为推荐区间。",
+        )
 
     def _build_policy_card(self, parent) -> None:
         card = Card(parent, "省内存推荐", "MemoryPolicyEngine")
@@ -531,15 +662,21 @@ class MainWindow:
         )
         self.policy_label.pack(fill="x")
         self.policy_label.configure(textvariable=self.policy_var)
+        self._tip(
+            self.policy_label,
+            "根据目标模式生成的参数调整建议；不会自动修改参数，需点“一键应用推荐”。",
+        )
         self.policy_steps = label(
             card.body, "", size=8, color="muted2", wraplength=390, justify="left"
         )
         self.policy_steps.pack(fill="x", pady=(6, 0))
         self.policy_steps.configure(textvariable=self.policy_steps_var)
+        self._tip(self.policy_steps, "推荐策略的具体调整步骤与代价说明。")
         self.apply_policy_btn = self._btn(
             card.body, "一键应用推荐", self._apply_policy, small=True
         )
         self.apply_policy_btn.pack(anchor="w", pady=(7, 0))
+        self._tip(self.apply_policy_btn, "把推荐参数写入左侧配置；不会自动启动服务。")
 
     def _build_compare_card(self, parent) -> None:
         card = Card(parent, "对比 Ollama 默认", "同模型 / 同 ctx / 典型默认")
@@ -547,32 +684,46 @@ class MainWindow:
 
         top = tk.Frame(card.body, bg=COLORS["panel"])
         top.pack(fill="x")
-        label(top, "Ollama 典型（f16 KV · np=2 · 常驻）", size=8, color="muted").pack(
-            side="left"
-        )
-        label(top, "", size=8).pack(side="right")
-        top.winfo_children()[-1].configure(textvariable=self.ollama_val_var)
+        ollama_tip = "按 f16 KV、np=2、常驻的典型默认估算的显存基线。"
+        self._metric_label(
+            top, "Ollama 典型（f16 KV · np=2 · 常驻）", ollama_tip
+        ).pack(side="left")
+        ollama_val = label(top, "", size=8)
+        ollama_val.pack(side="right")
+        ollama_val.configure(textvariable=self.ollama_val_var)
+        self._tip(ollama_val, ollama_tip)
 
         self.compare_baseline = CompareBar(card.body, height=7, color=COLORS["violet"])
         self.compare_baseline.pack(fill="x", pady=(3, 2))
+        self._tip(self.compare_baseline, "Ollama 典型默认的估算显存；红色虚线是显存上限。")
         self.compare_mine = CompareBar(card.body, height=7, color=COLORS["ok"])
         self.compare_mine.pack(fill="x", pady=(0, 3))
+        self._tip(self.compare_mine, "本工具当前配置的估算显存；红色虚线是显存上限。")
 
         row = tk.Frame(card.body, bg=COLORS["panel"])
         row.pack(fill="x", pady=(4, 0))
-        label(row, "本工具当前配置", size=8, color="muted").pack(side="left")
-        label(row, "", size=8).pack(side="right")
-        row.winfo_children()[-1].configure(textvariable=self.mine_val_var)
+        mine_tip = "按当前左侧参数估算的显存占用。"
+        self._metric_label(row, "本工具当前配置", mine_tip).pack(side="left")
+        mine_val = label(row, "", size=8)
+        mine_val.pack(side="right")
+        mine_val.configure(textvariable=self.mine_val_var)
+        self._tip(mine_val, mine_tip)
 
         save_row = tk.Frame(card.body, bg=COLORS["panel"])
         save_row.pack(fill="x", pady=(6, 0))
-        label(save_row, "显存节省", size=8, color="muted").pack(side="left")
+        save_tip = "当前配置相对 Ollama 典型基线的显存节省比例。"
+        self._metric_label(save_row, "显存节省", save_tip).pack(side="left")
         self.save_pill = tk.Label(
             save_row, text="—", font=("TkDefaultFont", 8, "bold"),
             bg=COLORS["ok_bg"], fg=COLORS["ok"], padx=8, pady=2,
         )
         self.save_pill.pack(side="right")
         self.save_pill.configure(textvariable=self.save_pill_var)
+        self._tip(self.save_pill, save_tip)
+
+        hint = label(card.body, "", size=8, color="muted2", wraplength=390, justify="left")
+        hint.pack(fill="x", pady=(6, 0))
+        hint.configure(textvariable=self.compare_hint_var)
 
         hint = label(card.body, "", size=8, color="muted2", wraplength=390, justify="left")
         hint.pack(fill="x", pady=(6, 0))
@@ -581,6 +732,16 @@ class MainWindow:
     def _build_validation_card(self, parent) -> None:
         card = Card(parent, "配置校验", "启动前静态检查")
         card.pack(fill="x", padx=(0, 12), pady=(10, 0))
+        hint = label(
+            card.body,
+            "danger = 阻断启动；warn = 仅提示；ok = 未发现已知冲突。",
+            size=8, color="muted2", wraplength=390, justify="left",
+        )
+        hint.pack(anchor="w", pady=(0, 6))
+        self._tip(
+            hint,
+            "danger 是确定性阻断项；warn 是风险提示；ok 表示当前规则未发现问题。",
+        )
         self.validation_body = tk.Frame(card.body, bg=COLORS["panel"])
         self.validation_body.pack(fill="x")
 
@@ -613,6 +774,10 @@ class MainWindow:
             card.body, "", size=8, color="ok", wraplength=390, justify="left"
         )
         self.release_label.configure(textvariable=self.release_var)
+        self._tip(
+            self.release_label,
+            "停止后对比启动前基线：GPU 显存与主要 RSS 是否回到 ±5%。",
+        )
 
     def _build_benchmark_card(self, parent) -> None:
         card = Card(parent, "基准对比")
@@ -656,13 +821,21 @@ class MainWindow:
         head.pack(fill="x")
         label(head, who, size=8, color="text2", bg="panel3").pack(side="left")
         label(head, tag, size=7, color="muted2", bg="panel3").pack(side="right")
+        tips = {
+            "TTFT": "首 token 延迟（Time To First Token），越低越好。",
+            "tokens/s": "生成吞吐，越高越好；受模型、上下文和硬件影响。",
+            "显存峰值": "基准期间全局 GPU 显存峰值，可能包含其它进程。",
+        }
         for name, var in (("TTFT", ttft_var), ("tokens/s", tps_var), ("显存峰值", vram_var)):
             row = tk.Frame(box, bg=COLORS["panel3"])
             row.pack(fill="x", pady=2)
-            label(row, name, size=8, color="muted", bg="panel3").pack(side="left")
+            self._metric_label(
+                row, name, tips[name], bg="panel3", size=8
+            ).pack(side="left")
             value = label(row, "", size=8, color="text2", bg="panel3")
             value.pack(side="right")
             value.configure(textvariable=var)
+            self._tip(value, tips[name])
         return box
 
     # ==================================================================
@@ -865,12 +1038,17 @@ class MainWindow:
             self.ngl_hint_var.set(f"模型共 {state.model.layers} 层；右侧给出推荐区间。")
         else:
             self.ngl_hint_var.set("模型层数未知；-ngl 仅作粗略控制。")
-        if state.config.cache_type_k == "f16":
-            self.kv_hint_var.set("f16 质量优先，但 KV 占用最高。")
-        elif state.config.cache_type_k == "q8_0":
+        ct = state.config.cache_type_k
+        if ct in ("f16", "bf16"):
+            self.kv_hint_var.set(f"{ct} 质量优先，但 KV 占用最高。")
+        elif ct == "f8_e4m3":
+            self.kv_hint_var.set("f8_e4m3：KV 约减半，需 Flash Attention。")
+        elif ct == "q8_0":
             self.kv_hint_var.set("q8_0：KV 约减半，质量影响可忽略，推荐默认。")
+        elif ct in ("q4_0", "iq4_nl"):
+            self.kv_hint_var.set(f"{ct}：KV 约 1/4，质量可能明显变化。")
         else:
-            self.kv_hint_var.set("q4_0：KV 约 1/4，质量可能明显变化。")
+            self.kv_hint_var.set(f"{ct}：KV 系数 {kv_factor(ct):.2f}。")
 
         self.hw_gpu_var.set(hw.gpu_name or "—")
         self.hw_vram_var.set(hw.vram_label)

@@ -1,4 +1,4 @@
-"""命令行闭环：estimate / recommend / benchmark / history / export。
+"""命令行闭环：estimate / recommend / benchmark / history / audit / export。
 
 所有子命令支持 `--json`，stdout 只输出结果，进度与提示写到 stderr，
 便于脚本化与后续 Tkinter 薄展示层复用同一套 core。
@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from . import __version__
+from .core.ai_audit import OpenAICompatAuditAdapter, build_audit_context
 from .core.benchmark import (
     DEFAULT_PROMPTS,
     BenchmarkHarness,
@@ -578,6 +579,167 @@ def cmd_history(args: argparse.Namespace) -> int:
 
 
 # ---------------------------------------------------------------------------
+# audit
+# ---------------------------------------------------------------------------
+def _apply_overrides(config: LaunchConfig, args: argparse.Namespace) -> None:
+    if args.ctx is not None:
+        config.ctx_size = int(args.ctx)
+    if args.ngl is not None:
+        config.ngl = int(args.ngl)
+    if args.kv:
+        config.cache_type_k = config.cache_type_v = args.kv
+    if args.parallel is not None:
+        config.parallel = max(1, int(args.parallel))
+    if args.flash is not None:
+        config.flash_attn = bool(args.flash)
+    if args.host is not None:
+        config.host = args.host
+    if args.port is not None:
+        config.port = args.port
+
+
+def _benchmark_summary(record) -> dict[str, Any]:
+    return {
+        "source": "history",
+        "created_at": record.created_at,
+        "objective": record.objective,
+        "llama_version": record.llama_version,
+        "ctx": record.ctx,
+        "ngl": record.ngl,
+        "kv": record.kv,
+        "parallel": record.parallel,
+        "flash_attn": record.flash_attn,
+        "ttft_ms": round(record.ttft_ms, 2),
+        "tokens_per_second": round(record.tokens_per_second, 2),
+        "gpu_peak_gb": round(record.gpu_peak_gb, 3),
+        "rss_peak_gb": round(record.rss_peak_gb, 3),
+        "startup_seconds": record.startup_seconds,
+        "estimated_gpu_gb": record.estimated_gpu_gb,
+        "status": record.status,
+    }
+
+
+def cmd_audit(args: argparse.Namespace) -> int:
+    objective = normalize_objective(args.objective)
+    hw = HardwareDetector().detect()
+    model = read_gguf(args.model)
+    db = _open_db(args)
+
+    record = None
+    if args.from_history:
+        record = db.best(
+            objective=objective,
+            model_key_value=model_key(model),
+            hardware_key_value=hardware_key(hw) if args.current_hardware else None,
+        )
+        if record is None:
+            _progress("历史库中没有匹配记录；请先运行 benchmark，或去掉 --from-history。")
+            db.close()
+            return 1
+        config = LaunchConfig.from_dict(record.config)
+        config.server_path = args.server or config.server_path or "llama-server"
+        config.model_path = model.path
+        config.model_name = model.display_name
+        _apply_overrides(config, args)
+    else:
+        config = build_config(args, model)
+
+    estimator = _estimator_for(db, model, hw)
+    estimate = estimator.estimate(model, config, hw)
+    validation = Validator().validate(model, config, hw, estimate)
+
+    if record is None:
+        record = db.best(
+            objective=objective,
+            model_key_value=model_key(model),
+            hardware_key_value=hardware_key(hw),
+        )
+    benchmark = _benchmark_summary(record) if record else None
+    context = build_audit_context(
+        model,
+        hw,
+        config,
+        estimate,
+        validation,
+        objective=objective,
+        benchmark=benchmark,
+    )
+
+    ai_result = None
+    if args.ai:
+        adapter = OpenAICompatAuditAdapter(
+            args.ai_endpoint,
+            model=args.ai_model,
+            timeout=args.ai_timeout,
+            allow_remote=args.allow_remote_ai,
+            api_key=args.ai_api_key,
+        )
+        ai_result = adapter.audit(context)
+
+    counts = validation.level_counts()
+    if args.json:
+        _emit_json(
+            {
+                "model": model.to_dict(),
+                "hardware": hw.__dict__,
+                "config": config.to_dict(),
+                "estimate": estimate.to_dict(),
+                "validation": [
+                    {"level": item.level.value, "code": item.code, "message": item.message}
+                    for item in validation.items
+                ],
+                "deterministic": {"blocked": validation.blocked, "counts": counts},
+                "benchmark": benchmark,
+                "ai": ai_result.to_dict() if ai_result else None,
+                "advisory": True,
+            }
+        )
+    else:
+        print(f"审计：{model.display_name} [{model.arch or '?'} / {model.quant}]")
+        print(
+            f"配置：ctx {config.ctx_size} · -ngl {config.ngl} · "
+            f"{config.cache_type_k} KV · np={config.parallel} · "
+            f"flash-attn {'开' if config.flash_attn else '关'}"
+        )
+        print(f"显存估算：{estimate.gpu_total_gb:.2f} GB · 状态 {estimate.status.value}")
+        print(
+            f"确定性校验：{counts['danger']} danger · {counts['warn']} warn · "
+            f"{counts['ok']} ok"
+        )
+        for item in validation.items:
+            print(f"  [{item.level.value}] {item.code}: {item.message}")
+        if ai_result is None:
+            print("AI 审计：未启用（加 --ai 让本地模型分析参数合理性）")
+        elif ai_result.status == "ok":
+            print(
+                f"AI 审计：{ai_result.verdict} · 置信度 {ai_result.confidence:.2f} · "
+                f"{ai_result.elapsed_s:.1f}s"
+            )
+            if ai_result.summary:
+                print(f"  {ai_result.summary}")
+            for finding in ai_result.findings:
+                print(f"  [{finding.severity}] {finding.code}: {finding.message}")
+                if finding.suggestion:
+                    print(f"      建议：{finding.suggestion}")
+                if finding.evidence:
+                    print(f"      依据：{finding.evidence}")
+        else:
+            print(f"AI 审计：{ai_result.status} — {ai_result.error}")
+        print(
+            "结论："
+            + ("确定性校验存在阻断项" if validation.blocked else "确定性校验通过")
+            + "；AI 结果仅建议，不改变放行"
+        )
+
+    db.close()
+    if validation.blocked:
+        return 1
+    if args.strict_ai and ai_result and ai_result.status == "ok" and ai_result.has_danger:
+        return 1
+    return 0
+
+
+# ---------------------------------------------------------------------------
 # export
 # ---------------------------------------------------------------------------
 def cmd_export(args: argparse.Namespace) -> int:
@@ -678,6 +840,46 @@ def build_parser() -> argparse.ArgumentParser:
     history.add_argument("--json", action="store_true")
     history.add_argument("--db")
     history.set_defaults(func=cmd_history)
+
+    audit = sub.add_parser(
+        "audit", help="审计最终参数（确定性校验 + 可选 AI 合理性分析）"
+    )
+    _add_model_args(audit)
+    audit.add_argument(
+        "--from-history", action="store_true", help="以历史库最佳配置为审计对象"
+    )
+    audit.add_argument(
+        "--objective",
+        default="max_tps",
+        help="max_tps / min_vram / max_ctx_under_vram_limit",
+    )
+    audit.add_argument(
+        "--current-hardware",
+        action="store_true",
+        help="--from-history 时只匹配当前硬件",
+    )
+    audit.add_argument(
+        "--ai", action="store_true", help="调用本地 OpenAI 兼容端点分析参数合理性"
+    )
+    audit.add_argument(
+        "--ai-endpoint",
+        default="http://127.0.0.1:8080/v1/chat/completions",
+        help="OpenAI 兼容 chat/completions 地址（默认本地 llama-server）",
+    )
+    audit.add_argument("--ai-model", default="local", help="发给端点的模型名")
+    audit.add_argument("--ai-timeout", type=float, default=60.0, help="AI 请求超时秒数")
+    audit.add_argument("--ai-api-key", default="", help="可选 Bearer token")
+    audit.add_argument(
+        "--allow-remote-ai",
+        action="store_true",
+        help="允许把脱敏配置发给非 localhost 端点",
+    )
+    audit.add_argument(
+        "--strict-ai",
+        action="store_true",
+        help="AI 报 danger 时返回非零（默认仅建议）",
+    )
+    audit.set_defaults(func=cmd_audit)
 
     export = sub.add_parser("export", help="导出 llama-server 启动参数")
     _add_model_args(export)

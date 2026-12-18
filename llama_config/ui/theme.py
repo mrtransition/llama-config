@@ -116,6 +116,80 @@ def label(parent, text="", *, size=9, bold=False, color="text", bg="panel", **kw
                     bg=COLORS[bg], **kwargs)
 
 
+class Tooltip:
+    """轻量悬停提示：用于解释指标含义，不改变布局。"""
+
+    def __init__(self, widget, text: str, *, delay: int = 350, wraplength: int = 320):
+        self.widget = widget
+        self.text = text
+        self.delay = delay
+        self.wraplength = wraplength
+        self._after_id = None
+        self._tip = None
+        widget.bind("<Enter>", self._schedule, add="+")
+        widget.bind("<Leave>", self._hide, add="+")
+        widget.bind("<ButtonPress>", self._hide, add="+")
+        widget.bind("<Destroy>", self._hide, add="+")
+
+    def _schedule(self, _event=None) -> None:
+        self._cancel()
+        self._after_id = self.widget.after(self.delay, self._show)
+
+    def _cancel(self) -> None:
+        if self._after_id is not None:
+            try:
+                self.widget.after_cancel(self._after_id)
+            except tk.TclError:
+                pass
+            self._after_id = None
+
+    def _show(self) -> None:
+        self._after_id = None
+        if self._tip is not None or not self.text:
+            return
+        try:
+            if not self.widget.winfo_exists():
+                return
+            x = self.widget.winfo_rootx() + 12
+            y = self.widget.winfo_rooty() + self.widget.winfo_height() + 8
+        except tk.TclError:
+            return
+
+        tip = tk.Toplevel(self.widget)
+        tip.wm_overrideredirect(True)
+        try:
+            tip.attributes("-topmost", True)
+        except tk.TclError:
+            pass
+        tip.configure(bg=COLORS["border"])
+        body = tk.Frame(tip, bg=COLORS["panel2"], padx=9, pady=6)
+        body.pack(padx=1, pady=1)
+        label(
+            body, self.text, size=8, color="text2", bg="panel2",
+            justify="left", wraplength=self.wraplength,
+        ).pack()
+        tip.update_idletasks()
+
+        width = tip.winfo_reqwidth()
+        height = tip.winfo_reqheight()
+        screen_w = self.widget.winfo_screenwidth()
+        screen_h = self.widget.winfo_screenheight()
+        x = min(max(8, x), max(8, screen_w - width - 8))
+        if y + height > screen_h - 8:
+            y = max(8, self.widget.winfo_rooty() - height - 8)
+        tip.wm_geometry(f"+{x}+{y}")
+        self._tip = tip
+
+    def _hide(self, _event=None) -> None:
+        self._cancel()
+        if self._tip is not None:
+            try:
+                self._tip.destroy()
+            except tk.TclError:
+                pass
+            self._tip = None
+
+
 def button(parent, text, command=None, *, primary=False, small=False,
            bg="panel2", fg="text") -> tk.Button:
     if primary:

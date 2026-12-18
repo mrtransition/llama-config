@@ -142,6 +142,18 @@ class LaunchConfig:
             "dry": "DRY（重复抑制预设）",
         }.get(self.sampling, self.sampling)
 
+    @property
+    def load_mode(self) -> str:
+        """把旧版 `--no-mmap` / `--mlock` 映射到新版 `--load-mode`。"""
+
+        if self.no_mmap and self.mlock:
+            return "mlock"
+        if self.no_mmap:
+            return "none"
+        if self.mlock:
+            return "mmap+mlock"
+        return "auto"
+
 
 # ---------------------------------------------------------------------------
 # 估算 / 校验 / 策略

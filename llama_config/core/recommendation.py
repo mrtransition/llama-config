@@ -208,8 +208,8 @@ class RecommendationExplainer:
             risks.append("尚无实测校准样本，显存估算可能偏离真实峰值。")
         if hardware.vram_gb <= 0:
             risks.append("未检测到 CUDA / ROCm / Metal GPU，结果按 CPU 模式给出。")
-        if config.cache_type_k == "q4_0":
-            risks.append("q4_0 KV 可能影响输出质量，需人工确认。")
+        if config.cache_type_k in ("q4_0", "iq4_nl"):
+            risks.append(f"{config.cache_type_k} KV 可能影响输出质量，需人工确认。")
         if estimate.status is FitStatus.HYBRID:
             risks.append("部分层回退 CPU，吞吐会明显低于全 GPU。")
         if estimate.status is FitStatus.OOM:

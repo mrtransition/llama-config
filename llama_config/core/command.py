@@ -61,20 +61,30 @@ class CommandBuilder:
 
         add("--cache-type-k", config.cache_type_k)
         add("--cache-type-v", config.cache_type_v)
+        # 新版本 llama.cpp 要求 `--flash-attn [on|off|auto]`，
+        # 直接写 `--flash-attn` 会把后面的 `-np` 当成它的取值而报错。
+        takes_value = value_flags is None or "--flash-attn" in value_flags
         if config.flash_attn:
-            # 新版本 llama.cpp 要求 `--flash-attn [on|off|auto]`，
-            # 直接写 `--flash-attn` 会把后面的 `-np` 当成它的取值而报错。
-            if value_flags is None or "--flash-attn" in value_flags:
+            if takes_value:
                 add("--flash-attn", "on")
             else:
                 add("--flash-attn")
+        elif takes_value and value_flags is not None:
+            # 新版默认 `auto` 可能自动开启；关闭时必须显式传 off。
+            add("--flash-attn", "off")
         add("-np", config.parallel)
         add("-b", config.batch_size)
         add("-ub", config.ubatch_size)
-        if config.no_mmap:
-            add("--no-mmap")
-        if config.mlock:
-            add("--mlock")
+        if config.no_mmap or config.mlock:
+            # b13408 起 `--no-mmap` / `--mlock` 合并为 `--load-mode MODE`。
+            # 已知是旧版帮助时回退到旧开关；无法探测时按新版处理。
+            if supported_flags is not None and "--load-mode" not in supported_flags:
+                if config.no_mmap:
+                    add("--no-mmap")
+                if config.mlock:
+                    add("--mlock")
+            else:
+                add("--load-mode", config.load_mode)
         if config.threads:
             add("-t", config.threads)
         if config.tensor_split.strip():
