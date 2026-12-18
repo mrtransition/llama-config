@@ -18,7 +18,7 @@ import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
 
-from .config import ProcessState
+from .config import DEFAULT_PORT, ProcessState
 
 _CREATE_NO_WINDOW = 0x08000000 if os.name == "nt" else 0
 
@@ -74,7 +74,7 @@ class ProcessManager:
         argv: list[str],
         *,
         host: str = "127.0.0.1",
-        port: int = 8080,
+        port: int = DEFAULT_PORT,
         ready_timeout: float = 120.0,
     ) -> bool:
         if self.is_running:

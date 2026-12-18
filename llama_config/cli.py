@@ -25,6 +25,7 @@ from .core.benchmark import (
 )
 from .core.command import CommandBuilder
 from .core.config import (
+    DEFAULT_PORT,
     BenchmarkResult,
     HardwareProfile,
     LaunchConfig,
@@ -46,6 +47,12 @@ from .core.policy import MemoryPolicyEngine
 from .core.process import ProcessManager
 from .core.recommendation import RecommendationExplainer
 from .core.service import AppService
+from .core.upgrade import (
+    UPGRADE_DOC,
+    diagnose_unsupported_model,
+    server_upgrade_status,
+    upgrade_server,
+)
 from .core.validator import Validator
 from .core.version import detect_llama_version
 
@@ -168,6 +175,19 @@ def _emit_json(payload: Any) -> None:
     print(json.dumps(payload, ensure_ascii=False, indent=2))
 
 
+def _diagnose_failure_advice(trials, model: ModelInfo, server_path: str):
+    for trial in trials:
+        error = getattr(trial, "error", "")
+        if not error:
+            continue
+        advice = diagnose_unsupported_model(
+            error, model_arch=model.arch, server_path=server_path
+        )
+        if advice is not None:
+            return advice
+    return None
+
+
 def _estimate_payload(explanation) -> dict[str, Any]:
     return explanation.to_dict()
 
@@ -277,7 +297,14 @@ def cmd_recommend(args: argparse.Namespace) -> int:
             stability_runs=args.stability_runs,
             on_progress=_progress,
         )
+        advice = None
+        if not result.succeeded:
+            advice = _diagnose_failure_advice(result.trials, model, config.server_path)
+            if advice is not None:
+                result.notes.append(advice.message())
         payload = result.to_dict()
+        if advice is not None:
+            payload["upgrade_advice"] = advice.to_dict()
         if result.best_config is not None:
             best_explanation = explainer.explain(
                 model, hw, result.best_config, objective=objective, validation=validation
@@ -418,6 +445,13 @@ def cmd_benchmark(args: argparse.Namespace) -> int:
             return 1
         if not _wait_ready(manager, args.startup_timeout):
             _progress("llama-server 在超时前未就绪。")
+            advice = diagnose_unsupported_model(
+                manager.tail_log(160),
+                model_arch=model.arch,
+                server_path=config.server_path,
+            )
+            if advice:
+                _progress(advice.message())
             manager.stop(timeout=10)
             db.close()
             return 1
@@ -768,6 +802,72 @@ def cmd_export(args: argparse.Namespace) -> int:
 
 
 # ---------------------------------------------------------------------------
+# upgrade
+# ---------------------------------------------------------------------------
+def _print_upgrade_status(status) -> None:
+    print("llama-server 升级检查")
+    print(f"  路径：{status.binary or '未找到'}")
+    print(f"  版本：{status.version or '未知'}")
+    print(f"  安装来源：{status.install_source}")
+    if status.update_available is True:
+        print(f"  可用更新：{status.latest_version or '有'}")
+        print(f"  升级命令：{status.update_command_text}")
+    elif status.update_available is False:
+        print("  可用更新：无")
+    elif status.install_source == "winget":
+        detail = "；".join(status.notes) or "无法检查"
+        print(f"  可用更新：未知（{detail}）")
+    for note in status.notes:
+        if note not in ("非 WinGet 安装，需要按升级文档手动更新",):
+            print(f"  提示：{note}")
+
+
+def cmd_upgrade(args: argparse.Namespace) -> int:
+    status = server_upgrade_status(args.server, check_updates=args.check)
+    if args.check:
+        if args.json:
+            _emit_json(status.to_dict())
+        else:
+            _print_upgrade_status(status)
+        return 0
+    if status.install_source != "winget":
+        message = (
+            f"当前 llama-server 安装来源为 {status.install_source}，无法自动升级；"
+            f"请按 {UPGRADE_DOC} 手动更新。"
+        )
+        if args.json:
+            _emit_json({"ok": False, "message": message, "status": status.to_dict()})
+        else:
+            print(message)
+        return 1
+    if not args.yes:
+        if not sys.stdin.isatty():
+            message = "升级需要确认：请追加 --yes，或先运行 --check 查看状态。"
+            if args.json:
+                _emit_json({"ok": False, "message": message, "status": status.to_dict()})
+            else:
+                print(message)
+            return 1
+        answer = input(
+            f"即将执行：{status.update_command_text}\n确认升级 llama-server？[y/N] "
+        ).strip().lower()
+        if answer not in ("y", "yes"):
+            print("已取消升级。")
+            return 1
+    result = upgrade_server(args.server)
+    if args.json:
+        _emit_json(result.to_dict())
+    else:
+        if result.ok:
+            print(result.message)
+        else:
+            _progress(result.message)
+        if result.output_tail:
+            print(result.output_tail)
+    return 0 if result.ok else 1
+
+
+# ---------------------------------------------------------------------------
 # parser
 # ---------------------------------------------------------------------------
 def _add_model_args(parser: argparse.ArgumentParser) -> None:
@@ -863,7 +963,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     audit.add_argument(
         "--ai-endpoint",
-        default="http://127.0.0.1:8080/v1/chat/completions",
+        default=f"http://127.0.0.1:{DEFAULT_PORT}/v1/chat/completions",
         help="OpenAI 兼容 chat/completions 地址（默认本地 llama-server）",
     )
     audit.add_argument("--ai-model", default="local", help="发给端点的模型名")
@@ -889,6 +989,13 @@ def build_parser() -> argparse.ArgumentParser:
     export.add_argument("--out", help="写入文件而不是 stdout")
     export.set_defaults(func=cmd_export)
 
+    upgrade = sub.add_parser("upgrade", help="检查/升级 llama-server（Windows / WinGet）")
+    upgrade.add_argument("--server", default="llama-server", help="llama-server 路径")
+    upgrade.add_argument("--check", action="store_true", help="只检查版本与可用更新")
+    upgrade.add_argument("--yes", "-y", action="store_true", help="跳过确认直接升级")
+    upgrade.add_argument("--json", action="store_true", help="输出 JSON")
+    upgrade.set_defaults(func=cmd_upgrade)
+
     sub.add_parser("gui", help="启动 Tkinter 界面")
     return parser
 
@@ -896,14 +1003,16 @@ def build_parser() -> argparse.ArgumentParser:
 def _run_check() -> int:
     service = AppService()
     service.detect_hardware()
+    status = server_upgrade_status("llama-server")
     print(f"GPU: {service.hardware.gpu_name}")
     print(f"VRAM: {service.hardware.vram_gb:.1f} GB")
     print(f"RAM: {service.hardware.ram_gb:.1f} GB")
     print(f"CPU: {service.hardware.cpu_cores} cores")
     print(f"OS: {service.hardware.os_name or '未知'}")
     print(f"驱动: {service.hardware.driver or '未知'}")
-    print(f"llama-server: {service.help.resolve_binary() or '未找到'}")
-    print(f"llama.cpp 版本: {detect_llama_version() or '未知'}")
+    print(f"llama-server: {status.binary or '未找到'}")
+    print(f"llama.cpp 版本: {status.version or '未知'}")
+    print(f"安装来源: {status.install_source}")
     print(f"预设存储: {service.presets.path}")
     print(f"历史库: {HistoryDB().path}")
     return 0
@@ -919,9 +1028,9 @@ def _run_gui() -> int:
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
-    if args.check:
-        return _run_check()
     if not getattr(args, "command", None):
+        if args.check:
+            return _run_check()
         return _run_gui()
     if args.command == "gui":
         return _run_gui()

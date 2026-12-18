@@ -38,6 +38,26 @@ llama-server --version
 winget list --id ggml.llamacpp
 ```
 
+## 使用工具检查与升级
+
+`llama-config` 可以只读检查当前 `llama-server` 版本、安装来源与可用更新：
+
+```bash
+llama-config upgrade --check
+llama-config upgrade --check --json
+```
+
+确认后执行 WinGet 升级（`--yes` 跳过交互确认）：
+
+```bash
+llama-config upgrade --yes
+```
+
+- 仅支持识别到的 WinGet 安装（包 ID `ggml.llamacpp`）；手动安装会提示按本文档升级。
+- 执行升级前会检查是否有运行中的 `llama-server.exe`，存在时拒绝升级。
+- GUI 启动模型失败并命中 `unknown model architecture`、`unsupported GGUF version` 等日志时，会提示当前版本、模型架构，并可在确认后直接调用 WinGet 升级。
+- 升级完成后需重新启动 `llama-server`；模型与配置文件不会被修改。
+
 ## 详细步骤说明
 
 1. **查当前版本**：`llama-server --version`，输出形如 `version: 1.2.0-dev (build 13408, commit 7dcd1aff8)`，括号内 `build` 数字即内部版本号（b13408）。

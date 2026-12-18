@@ -725,6 +725,10 @@ class BenchmarkHttpTests(unittest.TestCase):
 
 
 class ServiceTests(unittest.TestCase):
+    def test_default_port_is_not_common(self):
+        self.assertEqual(LaunchConfig().port, 18080)
+        self.assertIn("--port 18080", CommandBuilder().preview(LaunchConfig()))
+
     def test_evaluate_without_model(self):
         service = AppService(preset_path=os.path.join(tempfile.mkdtemp(), "p.toml"))
         service.hardware = sample_hw()

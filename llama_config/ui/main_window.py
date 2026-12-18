@@ -1,4 +1,4 @@
-"""主窗口：llama-config v0.4 的可视化配置界面。"""
+"""主窗口：llama-config v0.5 的可视化配置界面。"""
 
 from __future__ import annotations
 
@@ -10,11 +10,12 @@ import tkinter as tk
 from tkinter import filedialog, messagebox, simpledialog, ttk
 
 from ..core.benchmark import load_result, save_result
-from ..core.config import CheckLevel, FitStatus, ProcessState
+from ..core.config import DEFAULT_PORT, CheckLevel, FitStatus, ProcessState
 from ..core.estimator import KV_OPTIONS, kv_factor
 from ..core.gguf import scan_directory
 from ..core.guard import port_in_use
 from ..core.service import AppService, AppState
+from ..core.upgrade import diagnose_unsupported_model, upgrade_server
 from .theme import (
     COLORS,
     CompareBar,
@@ -95,10 +96,11 @@ class MainWindow:
         self._ready_startup_seconds = 0.0
         self._preset_map: dict[str, object] = {}
         self._last_validation_blocked = False
+        self._upgrade_prompted = False
 
         self._create_vars()
         setup_theme(root)
-        root.title("llama-config v0.4 · 省内存 / 高效配置")
+        root.title("llama-config v0.5 · 省内存 / 高效配置")
         root.geometry("1500x960")
         root.minsize(1180, 720)
         root.protocol("WM_DELETE_WINDOW", self._on_close)
@@ -138,7 +140,7 @@ class MainWindow:
 
         self.sampling_var = tk.StringVar(value="default")
         self.threads_var = tk.StringVar(value="0")
-        self.port_var = tk.StringVar(value="8080")
+        self.port_var = tk.StringVar(value=str(DEFAULT_PORT))
         self.batch_var = tk.StringVar(value="2048")
         self.ubatch_var = tk.StringVar(value="512")
 
@@ -210,7 +212,7 @@ class MainWindow:
         brand = tk.Frame(bar, bg=COLORS["panel"])
         brand.grid(row=0, column=0, sticky="w")
         label(brand, "llama-config", size=13, bold=True).pack(side="left")
-        label(brand, "v0.4 · 省内存 / 高效配置", size=8, color="muted").pack(
+        label(brand, "v0.5 · 省内存 / 高效配置", size=8, color="muted").pack(
             side="left", padx=(8, 0), pady=(3, 0)
         )
 
@@ -1434,6 +1436,7 @@ class MainWindow:
             ProcessState.STARTING, ProcessState.STOPPING
         ):
             return
+        self._upgrade_prompted = False
         self._collect_config()
         state = self.service.evaluate(self._goal_key())
         self.state = state
@@ -1532,6 +1535,13 @@ class MainWindow:
             elif event.kind == "error":
                 self._toast("llama-server 出错，查看日志获取详情")
                 self.log_hint_var.set(event.message[:160])
+                advice = diagnose_unsupported_model(
+                    event.message,
+                    model_arch=self.service.model.arch,
+                    server_path=self.service.config.server_path,
+                )
+                if advice:
+                    self._handle_upgrade_advice(advice)
             elif event.kind in ("log", "ready"):
                 self.log_hint_var.set(event.message[:160])
         state = self.service.process.state
@@ -1548,6 +1558,50 @@ class MainWindow:
             self.log_hint_var.set("服务已就绪，可运行基准。")
         self._update_status_label()
         self._event_job = self.root.after(350, self._poll_events)
+
+    def _handle_upgrade_advice(self, advice) -> None:
+        if self._upgrade_prompted:
+            return
+        self._upgrade_prompted = True
+        message = advice.message()
+        if advice.install_source == "winget":
+            if messagebox.askyesno(
+                "llama-server 需要升级",
+                message + "\n\n是否现在通过 WinGet 升级？",
+                parent=self.root,
+            ):
+                self._start_upgrade()
+        else:
+            messagebox.showwarning(
+                "llama-server 需要升级",
+                message,
+                parent=self.root,
+            )
+
+    def _start_upgrade(self) -> None:
+        self._toast("正在通过 WinGet 升级 llama-server…")
+        self.log_hint_var.set("正在升级 llama-server…")
+
+        def work() -> None:
+            result = upgrade_server(self.service.config.server_path)
+            self.root.after(0, lambda: self._on_upgrade_finished(result))
+
+        threading.Thread(target=work, daemon=True, name="llama-server-upgrade").start()
+
+    def _on_upgrade_finished(self, result) -> None:
+        self._toast(result.message)
+        self.log_hint_var.set(result.message[:160])
+        if result.ok:
+            messagebox.showinfo(
+                "升级完成",
+                result.message + "\n\n请重新点击“启动服务”。",
+                parent=self.root,
+            )
+            return
+        detail = result.message
+        if result.output_tail:
+            detail += "\n\n" + result.output_tail
+        messagebox.showerror("升级失败", detail, parent=self.root)
 
     # ==================================================================
     # 基准

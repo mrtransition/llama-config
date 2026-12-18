@@ -1,4 +1,4 @@
-# llama-config v0.4
+# llama-config v0.5
 
 `llama-config` 是 llama.cpp / llama-server 的显存与性能优化闭环工具：
 **估算 → 调参 → 基准 → 历史 → 导出**。
@@ -7,12 +7,13 @@
 
 ## 功能
 
-- **CLI 闭环**：`estimate / recommend / benchmark / history / audit / export`，所有命令支持 `--json`。
+- **CLI 闭环**：`estimate / recommend / benchmark / history / audit / export / upgrade`，所有命令支持 `--json`。
 - **显存账本**：权重 + KV + compute + overhead 分项估算，输出置信区间、置信度与瓶颈判断。
 - **自动调参 MVP**：网格搜索 + 估算剪枝，候选数 ≤50；子进程隔离、超时、OOM / 启动失败捕获、停止回滚、最终配置稳定性复测。
 - **基准测试**：TTFT、tokens/s、显存峰值、RSS 峰值；支持 warmup、重复 ≥3 次、均值 / 中位数 / 标准差。
 - **SQLite 历史库**：记录硬件指纹、模型指纹、参数、基准结果、llama.cpp 版本与时间；支持按模型 / 硬件查询最佳配置，并反哺估算器校准。
 - **AI 参数审计（可选）**：把脱敏后的最终参数、显存账本与校验结果交给本地 OpenAI 兼容端点，分析合理性；仅建议，不参与放行。
+- **模型兼容性诊断与升级**：启动失败时识别 `unknown model architecture`、`unsupported GGUF version` 等日志，提示当前版本与升级命令；GUI 可确认后调用 WinGet 升级，CLI 提供 `upgrade --check / --yes`。
 - **推荐解释**：显存账本、瓶颈、参数取舍、置信度、质量与 OOM 风险。
 - **配置导出**：llama-server 启动参数、shell 脚本、JSON。
 - **Tkinter 薄展示层**：保留原有可视化界面，与 core 解耦；指标名支持悬停解释，顶栏提供完整指标词典。
@@ -65,7 +66,7 @@ llama-config recommend --model model.gguf --objective max_tps \
 
 # 4. 基准并写入历史库
 llama-config benchmark --model model.gguf --repeat 3 --warmup 1 --out report.json
-llama-config benchmark --model model.gguf --url http://127.0.0.1:8080 --repeat 1 --warmup 0
+llama-config benchmark --model model.gguf --url http://127.0.0.1:18080 --repeat 1 --warmup 0
 
 # 5. 历史库
 llama-config history list --model model.gguf --json
@@ -74,15 +75,22 @@ llama-config history best --model model.gguf --objective max_tps --current-hardw
 # 6. 审计最终参数（确定性校验 + 可选 AI 合理性分析）
 llama-config audit --model model.gguf --ctx 32768 --ngl 32 --json
 llama-config audit --model model.gguf --from-history --ai \
-  --ai-endpoint http://127.0.0.1:8080/v1/chat/completions --json
+  --ai-endpoint http://127.0.0.1:18080/v1/chat/completions --json
 
 # 7. 导出
 llama-config export --model model.gguf --format llama-server
 llama-config export --model model.gguf --format shell --out run.sh
 llama-config export --model model.gguf --format json
+
+# 8. 检查/升级 llama-server（Windows / WinGet）
+llama-config upgrade --check
+llama-config upgrade --check --json
+llama-config upgrade --yes
 ```
 
 `audit` 默认只跑确定性校验；加 `--ai` 才会调用本地 OpenAI 兼容端点。AI 结果标记为 advisory，默认不改变退出码；需要把 AI `danger` 视为失败时加 `--strict-ai`。默认只允许 localhost 端点，远程端点必须显式加 `--allow-remote-ai`。
+
+`upgrade --check` 只读检查当前版本、安装来源和可用更新；`upgrade --yes` 仅支持 WinGet 安装（包 ID `ggml.llamacpp`），执行前会确认没有运行中的 `llama-server`。GUI 在模型因版本过旧启动失败时会给出诊断，并可在用户确认后通过 WinGet 升级。
 
 目标：
 
@@ -98,6 +106,7 @@ llama-config export --model model.gguf --format json
 - AI 审计默认关闭；启用后只发送脱敏参数（不含模型路径、服务地址、alias），且默认仅允许 localhost 端点。
 - 历史库默认位于 `~/.llama-config/history.sqlite3`。
 - 预设位于系统配置目录下的 `llama-config/presets.toml`。
+- `upgrade` 仅在用户显式执行 `--yes` 或 GUI 确认后调用本机 `winget`，不会后台上传数据。
 - 路径参数通过 argv 列表传递给子进程，不经过 shell 拼接，避免命令注入。
 
 ## 支持矩阵
@@ -106,7 +115,7 @@ llama-config export --model model.gguf --format json
 |---|---|
 | OS | Windows、Linux、macOS（Python 3.11+） |
 | GPU | NVIDIA CUDA（`nvidia-smi`）、AMD ROCm（`rocm-smi`）、Apple Metal；无 GPU 时按 CPU 估算 |
-| llama.cpp | 通过 `llama-server --version` 记录版本与 build 号；通过 `--help` 探测参数能力，未知时不做兼容性阻断。已适配 b13408：`--load-mode`（替代 `--no-mmap` / `--mlock`）、`--flash-attn on/off`、新增 KV 精度（`f8_e4m3`、`iq4_nl` 等） |
+| llama.cpp | 通过 `llama-server --version` 记录版本与 build 号；通过 `--help` 探测参数能力，未知时不做兼容性阻断。已适配 b13408：`--load-mode`（替代 `--no-mmap` / `--mlock`）、`--flash-attn on/off`、新增 KV 精度（`f8_e4m3`、`iq4_nl` 等）；启动失败可诊断模型架构/GGUF 版本不兼容并引导升级 |
 | 基准复现 | 历史库记录 OS、GPU 驱动版本、llama.cpp 版本、硬件与模型指纹 |
 | 基准 | 需要可运行的 `llama-server`；无 GPU 的 CI 只跑单测与估算回归 |
 
@@ -146,7 +155,7 @@ tests/               core / CLI 单元测试
 ## 文档
 
 - [开发计划](docs/开发计划.md)：v0.1 范围、阶段与验收指标。
-- [实操指南 v0.4](docs/llama-config%20实操指南%20v0.2.md)：安装、CLI 闭环、AI 参数审计、调参、基准与故障排查（文件名沿用 v0.2）。
+- [实操指南 v0.5](docs/llama-config%20实操指南%20v0.2.md)：安装、CLI 闭环、AI 参数审计、模型兼容性诊断与升级、调参、基准与故障排查（文件名沿用 v0.2）。
 - [方案 v0.2](docs/llama-config%20方案%20v0.2.md)：目标、指标与模块设计。
 - [交互原型](docs/原型.html)：界面参考。
 
@@ -156,7 +165,7 @@ tests/               core / CLI 单元测试
 python -m unittest discover -s tests -v
 ```
 
-覆盖 GGUF 解析、显存估算与置信区间、策略收敛、校验阻断、命令行构建、TOML 预设、进程状态机、基准与 SSE 解析、SQLite 历史与校准、自动调参剪枝 / OOM / 回滚 / 稳定性复测、推荐解释、AI 审计脱敏与响应解析、CLI 六个命令与 `--json`。
+覆盖 GGUF 解析、显存估算与置信区间、策略收敛、校验阻断、命令行构建、TOML 预设、进程状态机、基准与 SSE 解析、SQLite 历史与校准、自动调参剪枝 / OOM / 回滚 / 稳定性复测、推荐解释、AI 审计脱敏与响应解析、llama-server 兼容性诊断与升级辅助、CLI 七个命令与 `--json`。
 
 ## 设计约束
 

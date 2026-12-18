@@ -1,15 +1,17 @@
-# llama-config v0.4 实操指南
+# llama-config v0.5 实操指南
 
-> 文件名沿用 v0.2，便于已有链接继续访问；内容已更新到 v0.4。
+> 文件名沿用 v0.2，便于已有链接继续访问；内容已更新到 v0.5。
 
 本文档面向第一次使用 `llama-config` 的用户，按“安装 → 估算 → 调参 → 基准 → 审计 → 导出”的顺序给出可照做的步骤，并解释每一步在验证什么。
 
-v0.4 的主要变化：
+v0.5 的主要变化：
 
-- 提供 `estimate / recommend / benchmark / history / audit / export` 六个 CLI 命令，全部支持 `--json`。
+- 提供 `estimate / recommend / benchmark / history / audit / export / upgrade` 七个 CLI 命令，全部支持 `--json`。
+- 新增 `upgrade --check / --yes`：检查 llama-server 安装来源与更新，启动失败时诊断模型架构或 GGUF 版本不兼容。
+- 默认服务端口改为 `18080`，减少与常见 8080 服务冲突。
 - 自动调参支持预算、候选上限和稳定性复测，最佳配置写入 SQLite 历史库。
 - 新增可选的 **AI 参数审计**：让本地 OpenAI 兼容端点分析最终参数是否合理。
-- Tkinter 界面继续保留，作为薄展示层；AI 审计当前只在 CLI 中提供。
+- Tkinter 界面继续保留，作为薄展示层；启动失败时可在确认后通过 WinGet 升级 llama-server。
 
 > 核心目标：在**同一 GGUF、同一硬件、同一上下文**下，通过显式 ctx、q8_0 KV、单并发、Flash Attention、按需启停，让 `llama-server` 的峰值显存更低或可控，同时吞吐 / TTFT 不明显劣化。
 
@@ -154,7 +156,7 @@ llama-config benchmark --model model.gguf --repeat 3 --warmup 1 --out report.jso
 
 ```bash
 llama-config benchmark --model model.gguf \
-  --url http://127.0.0.1:8080 --repeat 1 --warmup 0
+  --url http://127.0.0.1:18080 --repeat 1 --warmup 0
 ```
 
 记录内容：
@@ -227,7 +229,7 @@ llama-config export --model model.gguf --format json
 
 ### 4.2 准备本地端点
 
-默认端点是 `http://127.0.0.1:8080/v1/chat/completions`，即本地 `llama-server` 的 OpenAI 兼容接口。
+默认端点是 `http://127.0.0.1:18080/v1/chat/completions`，即本地 `llama-server` 的 OpenAI 兼容接口。
 
 也可以用 Ollama：
 
@@ -385,7 +387,7 @@ GUI 与 CLI 共用同一套 core，适合交互式调参和启动。指标名旁
 - 启动前做资源预检；存在 `danger` 或预检不通过时会要求确认“强制启动”。
 - 实际 `Popen` 使用与命令行预览完全相同的 argv。
 - 日志写入 `~/.llama-config/logs/`。
-- 健康检查访问 `http://127.0.0.1:8080/health`，通过后状态变为“运行中”。
+- 健康检查访问 `http://127.0.0.1:18080/health`，通过后状态变为“运行中”。
 
 点击 **停止**：
 
@@ -423,7 +425,7 @@ GPU 显存已回到基线（当前 0.20 GB，基线 0.20 GB）。RSS 已释放�
 | 采样策略 | default | `mirostat` 会覆盖 Top-K / Top-P / Typical；`dry` 使用 DRY 重复抑制 |
 | CPU 线程 `-t` | 0（自动） | 建议设为物理核心数，不要超过逻辑核心数太多 |
 | API 模型名 `--alias` | 自动填模型名 | 对外 `/v1/models` 的 `id`；留空会回退成完整模型路径 |
-| 服务端口 `--port` | 8080 | 启动前会预检端口占用；运行中不可修改 |
+| 服务端口 `--port` | 18080 | 启动前会预检端口占用；运行中不可修改 |
 | `-b` | 2048 | 峰值内存敏感；越大吞吐越高、瞬时内存越高 |
 | `-ub` | 512 | 线性影响 CPU compute buffer 与瞬时显存 |
 
@@ -476,7 +478,7 @@ llama-config estimate --model model.gguf \
 启动后可这样验证：
 
 ```bash
-curl http://127.0.0.1:8080/v1/models
+curl http://127.0.0.1:18080/v1/models
 ```
 
 返回中的 `id` 应当就是你设置的 `--alias`。
@@ -672,7 +674,7 @@ alias = "qwen2.5-coder:7b"
 
 ```toml
 server-path = "C:/llama.cpp/llama-server.exe"
-port = 8080
+port = 18080
 host = "127.0.0.1"
 ```
 
@@ -722,7 +724,7 @@ GUI 流程：
 | KV 量化告警 | 未开 Flash Attention | 开启 `--flash-attn on` 或改回 f16 |
 | 显存估算超限 | ctx / np / ngl 过大 | 应用推荐；优先 q8_0 + np=1，再降 ngl/ctx |
 | 基准请求失败 | 服务未就绪 / 端口不对 | 等“运行中”再采；检查 `/health` |
-| `benchmark` 提示端口占用 | 已有服务占用 8080 | 先停止，或用 `--port` 换端口，或用 `--url` 指向已有服务 |
+| `benchmark` 提示端口占用 | 已有服务占用 18080 | 先停止，或用 `--port` 换端口，或用 `--url` 指向已有服务 |
 | `history best` 没有记录 | 还没跑过成功基准 | 先运行 `benchmark` |
 | `audit --from-history` 没有记录 | 历史库无匹配项 | 去掉 `--from-history`，或先跑 `benchmark` |
 | `AI 审计：unavailable` | AI 端点未启动 / 地址错误 | 启动本地端点，或用 `--ai-endpoint` 指定 |
@@ -755,7 +757,7 @@ GUI 流程：
 python -m unittest discover -s tests -v
 ```
 
-当前覆盖 100+ 用例，包括 GGUF 解析与损坏回退、显存估算与置信区间、策略收敛、校验阻断、argv 构建、TOML 往返、进程状态机、资源释放、SSE 基准采集、SQLite 历史与校准、自动调参剪枝 / OOM / 回滚 / 稳定性复测、推荐解释、AI 审计脱敏与响应解析，以及 CLI 六个命令的 `--json` 输出。
+当前覆盖 100+ 用例，包括 GGUF 解析与损坏回退、显存估算与置信区间、策略收敛、校验阻断、argv 构建、TOML 往返、进程状态机、资源释放、SSE 基准采集、SQLite 历史与校准、自动调参剪枝 / OOM / 回滚 / 稳定性复测、推荐解释、AI 审计脱敏与响应解析、llama-server 兼容性诊断与升级辅助，以及 CLI 七个命令的 `--json` 输出。
 
 ---
 

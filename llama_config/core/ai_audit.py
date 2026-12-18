@@ -16,6 +16,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from .config import (
+    DEFAULT_PORT,
     EstimateResult,
     HardwareProfile,
     LaunchConfig,
@@ -261,7 +262,7 @@ class OpenAICompatAuditAdapter:
 
     def __init__(
         self,
-        endpoint: str = "http://127.0.0.1:8080/v1/chat/completions",
+        endpoint: str = f"http://127.0.0.1:{DEFAULT_PORT}/v1/chat/completions",
         *,
         model: str = "local",
         timeout: float = 60.0,

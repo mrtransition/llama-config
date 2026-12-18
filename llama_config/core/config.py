@@ -8,6 +8,8 @@ from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any
 
+DEFAULT_PORT = 18080
+
 
 # ---------------------------------------------------------------------------
 # 模型 / 硬件
@@ -121,7 +123,7 @@ class LaunchConfig:
     # 服务
     server_path: str = "llama-server"
     host: str = "127.0.0.1"
-    port: int = 8080
+    port: int = DEFAULT_PORT
     alias: str = ""
 
     def to_dict(self) -> dict[str, Any]:
