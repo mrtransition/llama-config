@@ -20,6 +20,9 @@ from ..core.service import AppService, AppState
 from ..core.upgrade import diagnose_unsupported_model, upgrade_server
 from .theme import (
     COLORS,
+    LABEL_TO_THEME,
+    THEME_LABELS,
+    THEMES,
     CompareBar,
     Card,
     Collapsible,
@@ -30,6 +33,8 @@ from .theme import (
     checkbutton,
     entry,
     label,
+    load_theme_name,
+    save_theme_name,
     setup_theme,
 )
 
@@ -360,9 +365,12 @@ class MainWindow:
         self._preset_map: dict[str, object] = {}
         self._last_validation_blocked = False
         self._upgrade_prompted = False
+        self._theme_name = load_theme_name()
+        self._current_page = "config"
+        self._vars_traced = False
 
         self._create_vars()
-        setup_theme(root)
+        setup_theme(root, self._theme_name)
         root.title("llama-config v0.6 · 省内存 / 高效配置")
         root.geometry("1500x960")
         root.minsize(1180, 720)
@@ -376,11 +384,13 @@ class MainWindow:
         self._refresh_presets()
         self._refresh()
         self._poll_events()
+        self.root.after(120, self.root.focus_set)
 
     # ==================================================================
     # 变量
     # ==================================================================
     def _create_vars(self) -> None:
+        self.theme_var = tk.StringVar(value=THEME_LABELS[self._theme_name])
         self.goal_var = tk.StringVar(value="memory")
         self.model_var = tk.StringVar()
         self.alias_var = tk.StringVar()
@@ -509,21 +519,42 @@ class MainWindow:
     # 顶栏
     # ==================================================================
     def _build_topbar(self) -> None:
-        bar = tk.Frame(self.root, bg=COLORS["panel"], padx=18, pady=9)
+        bar = tk.Frame(self.root, bg=COLORS["sidebar"], padx=18, pady=9)
         bar.grid(row=0, column=0, columnspan=2, sticky="ew")
         bar.grid_columnconfigure(1, weight=1)
 
-        brand = tk.Frame(bar, bg=COLORS["panel"])
+        brand = tk.Frame(bar, bg=COLORS["sidebar"])
         brand.grid(row=0, column=0, sticky="w")
-        label(brand, "llama-config", size=13, bold=True).pack(side="left")
-        label(brand, "v0.6 · 省内存 / 高效配置", size=8, color="muted").pack(
+        logo = tk.Canvas(
+            brand, width=30, height=30, bg=COLORS["sidebar"],
+            highlightthickness=0, bd=0,
+        )
+        logo.create_polygon(
+            15, 2, 26, 13, 22, 28, 8, 28, 4, 13,
+            fill=COLORS["accent"], outline="",
+        )
+        logo.create_oval(10, 11, 20, 21, fill=COLORS["white"], outline="")
+        logo.create_oval(13, 14, 17, 18, fill=COLORS["accent"], outline="")
+        logo.pack(side="left")
+        label(brand, "llama-config", size=13, bold=True, bg="sidebar").pack(
+            side="left", padx=(8, 0)
+        )
+        label(brand, "v0.6 · 省内存 / 高效配置", size=8, color="muted", bg="sidebar").pack(
             side="left", padx=(8, 0), pady=(3, 0)
         )
 
-        controls = tk.Frame(bar, bg=COLORS["panel"])
+        self.status_pill = tk.Frame(bar, bg=COLORS["panel2"], padx=10, pady=3)
+        self.status_pill.grid(row=0, column=1, sticky="w", padx=(18, 0))
+        self.status_label = label(self.status_pill, "", size=8, color="muted", bg="panel2")
+        self.status_label.pack()
+        self.status_label.configure(textvariable=self.status_var)
+
+        controls = tk.Frame(bar, bg=COLORS["sidebar"])
         controls.grid(row=0, column=2, sticky="e")
 
-        label(controls, "目标模式", size=8, color="muted").pack(side="left", padx=(0, 5))
+        label(controls, "目标模式", size=8, color="muted", bg="sidebar").pack(
+            side="left", padx=(0, 5)
+        )
         goal = ttk.Combobox(
             controls,
             textvariable=self.goal_var,
@@ -537,22 +568,43 @@ class MainWindow:
         self.goal_combo = goal
         goal.bind("<<ComboboxSelected>>", lambda _e: self._schedule_refresh())
 
-        label(controls, "预设", size=8, color="muted").pack(side="left", padx=(0, 5))
+        label(controls, "预设", size=8, color="muted", bg="sidebar").pack(
+            side="left", padx=(0, 5)
+        )
         self.preset_combo = ttk.Combobox(
-            controls, textvariable=self.preset_var, state="readonly", width=24,
+            controls, textvariable=self.preset_var, state="readonly", width=22,
             font=("TkDefaultFont", 9),
         )
-        self.preset_combo.pack(side="left", padx=(0, 8))
+        self.preset_combo.pack(side="left", padx=(0, 10))
         self.preset_combo.bind("<<ComboboxSelected>>", self._on_preset_selected)
 
-        self._btn(controls, "指标说明", self._show_metric_help).pack(side="left", padx=(0, 6))
-        self._btn(controls, "参数文档", self._show_parameter_docs).pack(side="left", padx=(0, 6))
-        self._btn(controls, "检测硬件", self._detect_hardware).pack(side="left", padx=(0, 6))
-        self._btn(controls, "保存预设", self._save_preset).pack(side="left", padx=(0, 10))
+        self._btn(controls, "指标说明", self._show_metric_help, small=True).pack(
+            side="left", padx=(0, 6)
+        )
+        self._btn(controls, "参数文档", self._show_parameter_docs, small=True).pack(
+            side="left", padx=(0, 6)
+        )
+        self._btn(controls, "检测硬件", self._detect_hardware, small=True).pack(
+            side="left", padx=(0, 6)
+        )
+        self._btn(controls, "保存预设", self._save_preset, primary=True, small=True).pack(
+            side="left"
+        )
 
-        self.status_label = label(controls, "", size=8, color="muted")
-        self.status_label.pack(side="left")
-        self.status_label.configure(textvariable=self.status_var)
+        label(controls, "主题", size=8, color="muted", bg="sidebar").pack(
+            side="left", padx=(12, 5)
+        )
+        theme_combo = ttk.Combobox(
+            controls,
+            textvariable=self.theme_var,
+            values=list(THEME_LABELS.values()),
+            state="readonly",
+            width=5,
+            font=("TkDefaultFont", 9),
+        )
+        theme_combo.pack(side="left")
+        theme_combo.bind("<<ComboboxSelected>>", self._on_theme_selected)
+        self.theme_combo = theme_combo
 
         tk.Frame(self.root, bg=COLORS["border"], height=1).grid(
             row=1, column=0, columnspan=2, sticky="ew"
@@ -626,6 +678,24 @@ class MainWindow:
         return None
 
     @staticmethod
+    def _bind_text_wheel(text: tk.Text) -> None:
+        def scroll(units: int):
+            text.yview_scroll(units, "units")
+            return "break"
+
+        def on_wheel(event):
+            delta = event.delta
+            if delta:
+                units = int(-delta / 120 * 3) or (-3 if delta > 0 else 3)
+            else:
+                units = -3
+            return scroll(units)
+
+        text.bind("<MouseWheel>", on_wheel)
+        text.bind("<Button-4>", lambda _e: scroll(-3))
+        text.bind("<Button-5>", lambda _e: scroll(3))
+
+    @staticmethod
     def _fallback_parameter_doc() -> str:
         lines = ["# llama-server 参数", "", "## 参数速查", ""]
         for key, tip in PARAM_TIPS.items():
@@ -677,8 +747,9 @@ class MainWindow:
         )
         scroll = ttk.Scrollbar(body, orient="vertical", command=text.yview)
         text.configure(yscrollcommand=scroll.set)
-        text.pack(side="left", fill="both", expand=True)
         scroll.pack(side="right", fill="y")
+        text.pack(side="left", fill="both", expand=True)
+        self._bind_text_wheel(text)
 
         text.tag_configure(
             "h1", foreground=COLORS["accent"],
@@ -693,7 +764,7 @@ class MainWindow:
             font=("TkDefaultFont", 9, "bold"), spacing1=9, spacing3=2,
         )
         text.tag_configure(
-            "focus", background=COLORS["accent_bg"], foreground=COLORS["white"],
+            "focus", background=COLORS["accent_bg"], foreground=COLORS["accent"],
         )
         for line in content.splitlines():
             if line.startswith("### "):
@@ -737,8 +808,9 @@ class MainWindow:
         )
         scroll = ttk.Scrollbar(body, orient="vertical", command=text.yview)
         text.configure(yscrollcommand=scroll.set)
-        text.pack(side="left", fill="both", expand=True)
         scroll.pack(side="right", fill="y")
+        text.pack(side="left", fill="both", expand=True)
+        self._bind_text_wheel(text)
 
         text.tag_configure(
             "h", foreground=COLORS["accent"],
@@ -762,7 +834,69 @@ class MainWindow:
     # ==================================================================
     # 布局
     # ==================================================================
+    MAX_PAGE_WIDTH = 1080
+
     def _build_layout(self) -> None:
+        if self._theme_name == "classic":
+            self._build_classic_layout()
+            return
+        self._wrap = 920
+        self.root.grid_rowconfigure(2, weight=1)
+        self.root.grid_columnconfigure(0, weight=0)
+        self.root.grid_columnconfigure(1, weight=1)
+
+        self._build_sidebar()
+
+        self.page_host = tk.Frame(self.root, bg=COLORS["bg"])
+        self.page_host.grid(row=2, column=1, sticky="nsew")
+        self.page_host.grid_rowconfigure(0, weight=1)
+        self.page_host.grid_columnconfigure(0, weight=1)
+        self._pages: dict[str, ScrollFrame] = {}
+        self._page_wraps: dict[str, tk.Frame] = {}
+
+        config_page = self._make_page("config")
+        self._page_heading(
+            config_page, "配置",
+            "选择模型、上下文与卸载策略；估算、对比与校验在左侧页面实时更新。",
+        )
+        self._build_common(config_page)
+        self._build_advanced(config_page)
+        self._build_expert(config_page)
+
+        estimate_page = self._make_page("estimate")
+        self._page_heading(
+            estimate_page, "显存估算",
+            "权重 + KV × 并发 + overhead · 92% 显存预算，全部在本机计算。",
+        )
+        self._build_hardware_card(estimate_page)
+        self._build_estimate_card(estimate_page)
+        self._build_policy_card(estimate_page)
+
+        compare_page = self._make_page("compare")
+        self._page_heading(
+            compare_page, "对比与校验",
+            "同模型 / 同上下文，对比 Ollama 典型默认，并在启动前做静态检查。",
+        )
+        self._build_compare_card(compare_page)
+        self._build_validation_card(compare_page)
+
+        run_page = self._make_page("run")
+        self._page_heading(
+            run_page, "运行与基准",
+            "预览命令行、启动 llama-server，采集基准并与基线对比。",
+        )
+        self._build_command_card(run_page)
+        self._build_benchmark_card(run_page)
+
+        self._build_statusline()
+        self._trace_vars()
+        self._show_page(self._current_page)
+
+    def _build_classic_layout(self) -> None:
+        self._wrap = 350
+        self._pages = {}
+        self._page_wraps = {}
+        self._nav_items = {}
         self.root.grid_rowconfigure(2, weight=1)
         self.root.grid_columnconfigure(0, weight=1)
         self.root.grid_columnconfigure(1, weight=0)
@@ -793,14 +927,151 @@ class MainWindow:
         self._build_statusline()
         self._trace_vars()
 
+    def _pack_card(self, card: tk.Frame, *, last: bool = False) -> None:
+        if self._theme_name == "classic":
+            card.pack(fill="x", padx=(0, 12), pady=(10, 14 if last else 0))
+        else:
+            card.pack(fill="x", pady=(0, 14))
+
+    def _build_sidebar(self) -> None:
+        nav = tk.Frame(self.root, bg=COLORS["sidebar"], width=84)
+        nav.grid(row=2, column=0, sticky="nsw")
+        nav.grid_propagate(False)
+        tk.Frame(self.root, bg=COLORS["border"], width=1).grid(
+            row=2, column=0, sticky="nse"
+        )
+
+        items = tk.Frame(nav, bg=COLORS["sidebar"])
+        items.pack(fill="x", pady=(16, 0))
+        self._nav_items: dict[str, tuple[tk.Frame, tk.Label, tk.Label]] = {}
+        for key, icon, text in (
+            ("config", "◈", "配置"),
+            ("estimate", "▤", "估算"),
+            ("compare", "⇄", "对比"),
+            ("run", "▶", "运行"),
+        ):
+            item = tk.Frame(items, bg=COLORS["sidebar"], cursor="hand2")
+            item.pack(fill="x", padx=12, pady=(0, 6))
+            ic = label(item, icon, size=15, color="muted", bg="sidebar", cursor="hand2")
+            ic.pack(pady=(9, 0))
+            tx = label(item, text, size=8, color="muted", bg="sidebar", cursor="hand2")
+            tx.pack(pady=(2, 9))
+            for widget in (item, ic, tx):
+                widget.bind("<Button-1>", lambda _e, k=key: self._show_page(k))
+            self._nav_items[key] = (item, ic, tx)
+
+        bottom = tk.Frame(nav, bg=COLORS["sidebar"])
+        bottom.pack(side="bottom", pady=16)
+        docs = tk.Frame(bottom, bg=COLORS["sidebar"], cursor="hand2")
+        docs.pack(pady=(0, 12))
+        docs_icon = label(docs, "?", size=12, bold=True, color="muted", bg="sidebar",
+                          cursor="hand2")
+        docs_icon.pack()
+        docs_tx = label(docs, "文档", size=8, color="muted", bg="sidebar", cursor="hand2")
+        docs_tx.pack(pady=(2, 0))
+        for widget in (docs, docs_icon, docs_tx):
+            widget.bind("<Button-1>", lambda _e: self._show_parameter_docs())
+
+        avatar = tk.Canvas(
+            bottom, width=32, height=32, bg=COLORS["sidebar"],
+            highlightthickness=0, bd=0, cursor="hand2",
+        )
+        avatar.create_oval(1, 1, 31, 31, fill="#D9A441", outline="")
+        avatar.create_text(16, 16, text="M", fill=COLORS["white"],
+                           font=("TkDefaultFont", 10, "bold"))
+        avatar.pack()
+        avatar.bind("<Button-1>", lambda _e: self._show_metric_help())
+
+    def _make_page(self, key: str) -> tk.Frame:
+        page = ScrollFrame(self.page_host, bg="bg")
+        page.grid(row=0, column=0, sticky="nsew")
+        wrap = tk.Frame(page.inner, bg=COLORS["bg"])
+        wrap.pack(fill="x", padx=40, pady=(30, 30))
+
+        def _fit(event, wrap=wrap):
+            pad = max(32, (event.width - self.MAX_PAGE_WIDTH) // 2)
+            wrap.pack_configure(padx=pad)
+
+        page.canvas.bind("<Configure>", _fit, add="+")
+        self._pages[key] = page
+        self._page_wraps[key] = wrap
+        return wrap
+
+    def _page_heading(self, parent, title: str, subtitle: str) -> None:
+        label(parent, title, size=19, bold=True, bg="bg").pack(anchor="w")
+        label(parent, subtitle, size=9, color="muted", bg="bg").pack(
+            anchor="w", pady=(5, 22)
+        )
+
+    def _on_theme_selected(self, _event=None) -> None:
+        key = LABEL_TO_THEME.get(self.theme_var.get(), "modern")
+        self._switch_theme(key)
+
+    def _switch_theme(self, key: str) -> None:
+        if key not in THEMES or key == self._theme_name:
+            self.theme_var.set(THEME_LABELS[self._theme_name])
+            return
+        self._collect_config()
+        self._theme_name = key
+        self.theme_var.set(THEME_LABELS[key])
+        save_theme_name(key)
+        if self._refresh_job:
+            try:
+                self.root.after_cancel(self._refresh_job)
+            except tk.TclError:
+                pass
+            self._refresh_job = None
+        setup_theme(self.root, key)
+        self._rebuild_ui()
+
+    def _rebuild_ui(self) -> None:
+        page = self._current_page
+        self._toast_window = None
+        for child in self.root.winfo_children():
+            child.destroy()
+        self._nav_items = {}
+        self._pages = {}
+        self._page_wraps = {}
+        self._build_topbar()
+        self._build_layout()
+        layers = self.service.model.layers or 64
+        self.ngl_scale.configure(to=max(layers, 1))
+        self._show_page(page)
+        self._refresh_presets()
+        self._refresh()
+        if self._bench_running and hasattr(self, "bench_btn"):
+            self.bench_btn.configure(state="disabled")
+        self.root.after(120, self.root.focus_set)
+
+    def _show_page(self, key: str) -> None:
+        if not self._pages:
+            return
+        if key not in self._pages:
+            key = "config"
+        self._current_page = key
+        for name, page in self._pages.items():
+            active = name == key
+            page.grid() if active else page.grid_remove()
+            item, ic, tx = self._nav_items[name]
+            bg = COLORS["accent_bg"] if active else COLORS["sidebar"]
+            fg = COLORS["accent"] if active else COLORS["muted"]
+            item.configure(bg=bg)
+            ic.configure(bg=bg, fg=fg)
+            tx.configure(
+                bg=bg, fg=fg, font=("TkDefaultFont", 8, "bold" if active else "normal")
+            )
+        self._current_page = key
+
     def _build_statusline(self) -> None:
-        bar = tk.Frame(self.root, bg=COLORS["panel"], padx=18, pady=5)
-        bar.grid(row=3, column=0, columnspan=2, sticky="ew")
+        outer = tk.Frame(self.root, bg=COLORS["border"])
+        outer.grid(row=3, column=0, columnspan=2, sticky="ew")
+        bar = tk.Frame(outer, bg=COLORS["sidebar"], padx=18, pady=5)
+        bar.pack(fill="x", pady=(1, 0))
         bar.grid_columnconfigure(0, weight=1)
-        self.log_label = label(bar, "", size=8, color="muted2", bg="panel")
+        self.log_label = label(bar, "", size=8, color="muted", bg="sidebar")
         self.log_label.grid(row=0, column=0, sticky="w")
         self.log_label.configure(textvariable=self.log_hint_var)
-        self.pid_label = label(bar, "", size=8, color="muted2", bg="panel")
+        self.pid_label = label(bar, "", size=8, color="muted", bg="sidebar")
         self.pid_label.grid(row=0, column=1, sticky="e")
 
     # ------------------------------------------------------------------
@@ -810,7 +1081,7 @@ class MainWindow:
         section = self._section(parent, "常用配置", "省内存的主要杠杆都在这一层")
 
         row = tk.Frame(section, bg=COLORS["panel"])
-        row.pack(fill="x", padx=14, pady=(0, 10))
+        row.pack(fill="x", padx=20, pady=(2, 12))
         self._param_label(
             row, "模型路径（GGUF）  -m / --model",
             PARAM_TIPS["model_path"], "--model",
@@ -832,7 +1103,7 @@ class MainWindow:
         ).pack(anchor="w", pady=(4, 0))
 
         form = tk.Frame(section, bg=COLORS["panel"])
-        form.pack(fill="x", padx=14, pady=(0, 4))
+        form.pack(fill="x", padx=20, pady=(0, 6))
         for col in (0, 1):
             form.grid_columnconfigure(col, weight=1, uniform="form")
 
@@ -917,7 +1188,7 @@ class MainWindow:
         self._slider_row(repeat_box, self.repeat_var, 0.8, 1.5, self.repeat_pill_var, ".2f")
 
         preset_row = tk.Frame(section, bg=COLORS["panel"])
-        preset_row.pack(fill="x", padx=14, pady=(0, 12))
+        preset_row.pack(fill="x", padx=20, pady=(2, 18))
         label(preset_row, "预设文件（开放格式）", size=8, color="muted").pack(side="left")
         self._btn(preset_row, "导出 JSON", self._export_presets, small=True).pack(
             side="right"
@@ -933,14 +1204,12 @@ class MainWindow:
     # 左侧：进阶 / 专家
     # ------------------------------------------------------------------
     def _build_advanced(self, parent) -> None:
-        section = tk.Frame(parent, bg=COLORS["panel"])
-        section.pack(fill="x", padx=14, pady=(2, 8))
         collapse = Collapsible(
-            section, "进阶参数", "采样策略 / 批处理 / 线程 / 服务", open_=True
+            parent, "进阶参数", "采样策略 / 批处理 / 线程 / 服务", open_=True
         )
-        collapse.pack(fill="x", padx=12, pady=10)
+        collapse.pack(fill="x", pady=(0, 14))
         form = tk.Frame(collapse.body, bg=COLORS["panel"])
-        form.pack(fill="x", padx=2, pady=(0, 8))
+        form.pack(fill="x", padx=18, pady=(0, 16))
         for col in (0, 1):
             form.grid_columnconfigure(col, weight=1, uniform="form")
 
@@ -1038,14 +1307,12 @@ class MainWindow:
         cont_holder.grid(row=6, column=0, columnspan=2, sticky="w", pady=(0, 8))
 
     def _build_expert(self, parent) -> None:
-        section = tk.Frame(parent, bg=COLORS["panel"])
-        section.pack(fill="x", padx=14, pady=(0, 14))
         collapse = Collapsible(
-            section, "专家参数", "按 llama-server 参数文档补齐，默认折叠", open_=False
+            parent, "专家参数", "按 llama-server 参数文档补齐，默认折叠", open_=False
         )
-        collapse.pack(fill="x", padx=12, pady=10)
+        collapse.pack(fill="x", pady=(0, 14))
         form = tk.Frame(collapse.body, bg=COLORS["panel"])
-        form.pack(fill="x", padx=2, pady=(0, 8))
+        form.pack(fill="x", padx=18, pady=(0, 16))
         for col in (0, 1):
             form.grid_columnconfigure(col, weight=1, uniform="form")
 
@@ -1209,7 +1476,7 @@ class MainWindow:
     # ------------------------------------------------------------------
     def _build_hardware_card(self, parent) -> None:
         card = Card(parent, "硬件概览", "自动检测")
-        card.pack(fill="x", padx=(0, 12), pady=(10, 0))
+        self._pack_card(card)
         for name, var, tip in (
             ("GPU", self.hw_gpu_var, "检测到的显卡名称与后端；多卡时合并显示。"),
             ("VRAM", self.hw_vram_var, "显卡显存总量；显存条和适配判断以它为上限。"),
@@ -1224,18 +1491,18 @@ class MainWindow:
             value.configure(textvariable=var, anchor="e")
             self._tip(value, tip)
         tk.Frame(card.body, bg=COLORS["border"], height=1).pack(fill="x", pady=(7, 6))
-        label(card.body, "", size=8, color="muted2", wraplength=390, justify="left").pack(
+        label(card.body, "", size=8, color="muted2", wraplength=self._wrap, justify="left").pack(
             anchor="w"
         )
         card.body.winfo_children()[-1].configure(textvariable=self.model_meta_var)
         self.hw_note_label = label(
-            card.body, "", size=8, color="muted2", wraplength=390, justify="left"
+            card.body, "", size=8, color="muted2", wraplength=self._wrap, justify="left"
         )
         self.hw_note_label.pack(anchor="w", pady=(4, 0))
 
     def _build_estimate_card(self, parent) -> None:
         card = Card(parent, "本工具配置估算", "权重 + KV × 并发 + overhead")
-        card.pack(fill="x", padx=(0, 12), pady=(10, 0))
+        self._pack_card(card)
 
         row = tk.Frame(card.body, bg=COLORS["panel"])
         row.pack(fill="x")
@@ -1306,9 +1573,9 @@ class MainWindow:
             self._tip(value, tip)
 
         self.rec_line = tk.Label(
-            card.body, text="", font=("TkDefaultFont", 8),
-            bg=COLORS["accent_bg"], fg="#cfe0ff", anchor="w", justify="left",
-            padx=8, pady=5, wraplength=390,
+            card.body, text="", font=("TkDefaultFont", 9),
+            bg=COLORS["accent_bg"], fg=COLORS["accent"], anchor="w", justify="left",
+            padx=10, pady=7, wraplength=self._wrap,
         )
         self.rec_line.pack(fill="x", pady=(4, 0))
         self.rec_line.configure(textvariable=self.rec_line_var)
@@ -1319,10 +1586,10 @@ class MainWindow:
 
     def _build_policy_card(self, parent) -> None:
         card = Card(parent, "省内存推荐", "MemoryPolicyEngine")
-        card.pack(fill="x", padx=(0, 12), pady=(10, 0))
+        self._pack_card(card)
         self.policy_label = tk.Label(
-            card.body, text="", font=("TkDefaultFont", 8), bg=COLORS["ok_bg"],
-            fg="#a7f3d0", anchor="w", justify="left", padx=9, pady=7, wraplength=380,
+            card.body, text="", font=("TkDefaultFont", 9), bg=COLORS["ok_bg"],
+            fg=COLORS["ok"], anchor="w", justify="left", padx=10, pady=8, wraplength=self._wrap,
         )
         self.policy_label.pack(fill="x")
         self.policy_label.configure(textvariable=self.policy_var)
@@ -1331,7 +1598,7 @@ class MainWindow:
             "根据目标模式生成的参数调整建议；不会自动修改参数，需点“一键应用推荐”。",
         )
         self.policy_steps = label(
-            card.body, "", size=8, color="muted2", wraplength=390, justify="left"
+            card.body, "", size=8, color="muted", wraplength=self._wrap, justify="left"
         )
         self.policy_steps.pack(fill="x", pady=(6, 0))
         self.policy_steps.configure(textvariable=self.policy_steps_var)
@@ -1344,7 +1611,7 @@ class MainWindow:
 
     def _build_compare_card(self, parent) -> None:
         card = Card(parent, "对比 Ollama 默认", "同模型 / 同 ctx / 典型默认")
-        card.pack(fill="x", padx=(0, 12), pady=(10, 0))
+        self._pack_card(card)
 
         top = tk.Frame(card.body, bg=COLORS["panel"])
         top.pack(fill="x")
@@ -1385,21 +1652,17 @@ class MainWindow:
         self.save_pill.configure(textvariable=self.save_pill_var)
         self._tip(self.save_pill, save_tip)
 
-        hint = label(card.body, "", size=8, color="muted2", wraplength=390, justify="left")
-        hint.pack(fill="x", pady=(6, 0))
-        hint.configure(textvariable=self.compare_hint_var)
-
-        hint = label(card.body, "", size=8, color="muted2", wraplength=390, justify="left")
+        hint = label(card.body, "", size=8, color="muted", wraplength=self._wrap, justify="left")
         hint.pack(fill="x", pady=(6, 0))
         hint.configure(textvariable=self.compare_hint_var)
 
     def _build_validation_card(self, parent) -> None:
         card = Card(parent, "配置校验", "启动前静态检查")
-        card.pack(fill="x", padx=(0, 12), pady=(10, 0))
+        self._pack_card(card)
         hint = label(
             card.body,
             "danger = 阻断启动；warn = 仅提示；ok = 未发现已知冲突。",
-            size=8, color="muted2", wraplength=390, justify="left",
+            size=8, color="muted2", wraplength=self._wrap, justify="left",
         )
         hint.pack(anchor="w", pady=(0, 6))
         self._tip(
@@ -1411,16 +1674,16 @@ class MainWindow:
 
     def _build_command_card(self, parent) -> None:
         card = Card(parent, "命令行预览")
-        card.pack(fill="x", padx=(0, 12), pady=(10, 0))
+        self._pack_card(card)
         head = tk.Frame(card.body, bg=COLORS["panel"])
         head.pack(fill="x")
         label(head, "预览与实际 Popen 使用同一 argv", size=8, color="muted2").pack(side="left")
         self._btn(head, "复制", self._copy_command, small=True).pack(side="right")
 
         self.cmd_text = tk.Text(
-            card.body, height=5, bg="#0a0d12", fg="#cfe0ff", relief="flat",
+            card.body, height=5, bg=COLORS["panel3"], fg=COLORS["text2"], relief="flat",
             bd=0, highlightthickness=1, highlightbackground=COLORS["border"],
-            font=("Consolas", 8), wrap="word", padx=8, pady=6,
+            font=("Consolas", 9), wrap="word", padx=10, pady=8,
         )
         self.cmd_text.pack(fill="x", pady=(6, 0))
         self.cmd_text.configure(state="disabled")
@@ -1435,7 +1698,7 @@ class MainWindow:
         self._btn(actions, "查看日志", self._show_log, small=True).pack(side="right")
 
         self.release_label = label(
-            card.body, "", size=8, color="ok", wraplength=390, justify="left"
+            card.body, "", size=8, color="ok", wraplength=self._wrap, justify="left"
         )
         self.release_label.configure(textvariable=self.release_var)
         self._tip(
@@ -1445,7 +1708,7 @@ class MainWindow:
 
     def _build_benchmark_card(self, parent) -> None:
         card = Card(parent, "基准对比")
-        card.pack(fill="x", padx=(0, 12), pady=(10, 14))
+        self._pack_card(card, last=True)
         self.bench_btn = self._btn(card.body, "运行基准", self._run_benchmark, small=True)
         self.bench_btn.pack(anchor="e")
 
@@ -1473,7 +1736,7 @@ class MainWindow:
             side="left", padx=(5, 0)
         )
 
-        hint = label(card.body, "", size=8, color="muted2", wraplength=390, justify="left")
+        hint = label(card.body, "", size=8, color="muted2", wraplength=self._wrap, justify="left")
         hint.pack(fill="x", pady=(7, 0))
         hint.configure(textvariable=self.bench_hint_var)
 
@@ -1506,12 +1769,16 @@ class MainWindow:
     # 控件的辅助构造
     # ==================================================================
     def _section(self, parent, title, hint=""):
-        section = tk.Frame(parent, bg=COLORS["panel"])
-        section.pack(fill="x", padx=14, pady=(12, 10))
+        section = tk.Frame(
+            parent, bg=COLORS["panel"],
+            highlightthickness=1, highlightbackground=COLORS["border"],
+        )
+        section.pack(fill="x", pady=(0, 14))
         head = tk.Frame(section, bg=COLORS["panel"])
-        head.pack(fill="x", padx=14, pady=(12, 8))
-        label(head, title, size=10, bold=True).pack(side="left")
-        label(head, hint, size=8, color="muted").pack(side="right")
+        head.pack(fill="x", padx=20, pady=(16, 6))
+        label(head, title, size=12, bold=True).pack(side="left")
+        if hint:
+            label(head, hint, size=8, color="muted").pack(side="right")
         return section
 
     def _field(self, parent, row, col, text, hint_var, *, tip=None,
@@ -1541,8 +1808,8 @@ class MainWindow:
 
     def _pill(self, parent, var):
         return tk.Label(
-            parent, textvariable=var, font=("Consolas", 8), fg="#cdd6e4",
-            bg=COLORS["panel3"], padx=7, pady=2, highlightthickness=1,
+            parent, textvariable=var, font=("Consolas", 8), fg=COLORS["text2"],
+            bg=COLORS["panel3"], padx=8, pady=2, highlightthickness=1,
             highlightbackground=COLORS["border"],
         )
 
@@ -1561,6 +1828,9 @@ class MainWindow:
     # 变量同步
     # ==================================================================
     def _trace_vars(self) -> None:
+        if self._vars_traced:
+            return
+        self._vars_traced = True
         vars_to_watch = [
             self.ctx_var, self.kv_var, self.np_var, self.flash_mode_var,
             self.temp_var, self.top_p_var, self.repeat_var, self.sampling_var,
@@ -1823,7 +2093,8 @@ class MainWindow:
         else:
             self.ctx_hint_var.set("模型训练上限未知（元数据未解析）。")
         if state.model.layers:
-            self.ngl_hint_var.set(f"模型共 {state.model.layers} 层；右侧给出推荐区间。")
+            where = "右侧" if self._theme_name == "classic" else "「估算」页"
+            self.ngl_hint_var.set(f"模型共 {state.model.layers} 层；{where}给出推荐区间。")
         else:
             self.ngl_hint_var.set("模型层数未知；-ngl 仅作粗略控制。")
         ct = state.config.cache_type_k
@@ -1842,7 +2113,7 @@ class MainWindow:
         self.hw_vram_var.set(hw.vram_label)
         self.hw_ram_var.set(hw.ram_label)
         self.hw_cpu_var.set(
-            f"{hw.cpu_cores} 核" + (f" · {hw.cpu_name[:32]}" if hw.cpu_name else "")
+            f"{hw.cpu_cores} 核" + (f" · {hw.cpu_name[:56]}" if hw.cpu_name else "")
         )
         if state.model.path:
             self.model_meta_var.set(
@@ -1892,11 +2163,11 @@ class MainWindow:
         policy = state.recommendation
         self.policy_var.set(policy.message)
         if policy.quality_risk == "high":
-            self.policy_label.configure(bg=COLORS["danger_bg"], fg="#fca5a5")
+            self.policy_label.configure(bg=COLORS["danger_bg"], fg=COLORS["danger"])
         elif policy.quality_risk == "low":
-            self.policy_label.configure(bg=COLORS["ok_bg"], fg="#a7f3d0")
+            self.policy_label.configure(bg=COLORS["ok_bg"], fg=COLORS["ok"])
         else:
-            self.policy_label.configure(bg=COLORS["accent_bg"], fg="#cfe0ff")
+            self.policy_label.configure(bg=COLORS["accent_bg"], fg=COLORS["accent"])
         self.policy_steps_var.set(" ".join(f"· {s}" for s in policy.steps[:4]))
         self.apply_policy_btn.configure(state="normal" if policy.has_changes else "disabled")
 
@@ -1975,7 +2246,7 @@ class MainWindow:
             text = tk.Label(
                 row, text=prefix + item.message, bg=bg, fg=color,
                 font=("TkDefaultFont", 8), anchor="w", justify="left",
-                wraplength=360, padx=7, pady=5,
+                wraplength=max(200, self._wrap - 30), padx=7, pady=5,
             )
             text.pack(side="left", fill="x", expand=True)
         self._last_validation_blocked = state.validation.blocked
@@ -2002,8 +2273,16 @@ class MainWindow:
             ProcessState.STOPPING: COLORS["warn"],
             ProcessState.FAILED: COLORS["danger"],
         }[process_state]
+        pill_bg = {
+            ProcessState.IDLE: COLORS["panel2"],
+            ProcessState.STARTING: COLORS["warn_bg"],
+            ProcessState.RUNNING: COLORS["ok_bg"],
+            ProcessState.STOPPING: COLORS["warn_bg"],
+            ProcessState.FAILED: COLORS["danger_bg"],
+        }[process_state]
         self.status_var.set(f"● {process_state.label}")
-        self.status_label.configure(fg=color)
+        self.status_pill.configure(bg=pill_bg)
+        self.status_label.configure(fg=color, bg=pill_bg)
         running = proc.is_running
         if running and proc.pid:
             self.pid_label.configure(text=f"PID {proc.pid} · {self.service.server_url()}")
@@ -2301,16 +2580,72 @@ class MainWindow:
             self._toast("已停止 llama-server")
 
     def _show_log(self) -> None:
-        tail = self.service.process.tail_log(200) or "暂无日志（尚未启动过）。"
+        empty_text = "暂无日志（尚未启动过）。"
+        tail = self.service.process.tail_log(200) or empty_text
         top = tk.Toplevel(self.root)
         top.title("llama-server 日志")
         top.geometry("860x560")
         top.configure(bg=COLORS["bg"])
-        text = tk.Text(top, bg="#0a0d12", fg="#cfe0ff", insertbackground=COLORS["text"],
-                       relief="flat", font=("Consolas", 9), wrap="word", padx=10, pady=8)
-        text.pack(fill="both", expand=True, padx=10, pady=10)
+        body = tk.Frame(top, bg=COLORS["bg"])
+        body.pack(fill="both", expand=True, padx=10, pady=10)
+        text = tk.Text(
+            body, bg=COLORS["panel3"], fg=COLORS["text2"],
+            insertbackground=COLORS["text"], relief="flat", bd=0,
+            highlightthickness=1, highlightbackground=COLORS["border"],
+            font=("Consolas", 9), wrap="word", padx=10, pady=8,
+        )
+        scroll = ttk.Scrollbar(body, orient="vertical", command=text.yview)
+        text.configure(yscrollcommand=scroll.set)
+        scroll.pack(side="right", fill="y")
+        text.pack(side="left", fill="both", expand=True)
+        self._bind_text_wheel(text)
         text.insert("1.0", tail)
         text.configure(state="disabled")
+        text.see("end")
+
+        state: dict[str, object] = {"last": tail, "job": None, "alive": True}
+
+        def refresh() -> None:
+            if not state["alive"]:
+                return
+            try:
+                if not top.winfo_exists():
+                    return
+            except tk.TclError:
+                state["alive"] = False
+                return
+            latest = self.service.process.tail_log(200) or empty_text
+            if latest != state["last"]:
+                first = text.yview()[0]
+                at_bottom = text.yview()[1] >= 0.999
+                state["last"] = latest
+                text.configure(state="normal")
+                text.delete("1.0", "end")
+                text.insert("1.0", latest)
+                text.configure(state="disabled")
+                if at_bottom:
+                    text.see("end")
+                else:
+                    text.yview_moveto(first)
+            state["job"] = top.after(600, refresh)
+
+        def on_close() -> None:
+            state["alive"] = False
+            job = state["job"]
+            if job is not None:
+                try:
+                    top.after_cancel(job)
+                except tk.TclError:
+                    pass
+            top.destroy()
+
+        top.protocol("WM_DELETE_WINDOW", on_close)
+        top.bind(
+            "<Destroy>",
+            lambda event: state.update(alive=False)
+            if str(event.widget) == str(top) else None,
+        )
+        refresh()
 
     def _poll_events(self) -> None:
         for event in self.service.process.drain_events():

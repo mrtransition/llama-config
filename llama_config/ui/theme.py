@@ -1,40 +1,120 @@
-"""Tkinter 暗色主题与通用控件。"""
+"""Tkinter 暗色主题与通用控件：现代（多标签布局）与经典（单页双栏）共用暗色配色。"""
 
 from __future__ import annotations
 
+import json
 import tkinter as tk
+from pathlib import Path
 from tkinter import font as tkfont
 from tkinter import ttk
 
-COLORS = {
-    "bg": "#0b0d12",
-    "panel": "#141821",
-    "panel2": "#1b202b",
-    "panel3": "#10141c",
-    "border": "#2a3140",
-    "border2": "#3b4658",
-    "text": "#e7ecf3",
-    "text2": "#c8d1df",
-    "muted": "#8b95a7",
-    "muted2": "#6f7a8d",
-    "accent": "#6ea8fe",
-    "accent2": "#4f8ef7",
-    "violet": "#8b5cf6",
-    "ok": "#34d399",
-    "warn": "#fbbf24",
-    "danger": "#f87171",
-    "ok_bg": "#0f241d",
-    "warn_bg": "#251f10",
-    "danger_bg": "#251214",
-    "accent_bg": "#101a2b",
-    "white": "#ffffff",
+THEMES: dict[str, dict[str, str]] = {
+    "modern": {
+        "bg": "#0b0d12",
+        "sidebar": "#141821",
+        "panel": "#141821",
+        "panel2": "#1b202b",
+        "panel3": "#10141c",
+        "border": "#2a3140",
+        "border2": "#3b4658",
+        "btn_border": "#3b4658",
+        "text": "#e7ecf3",
+        "text2": "#c8d1df",
+        "muted": "#8b95a7",
+        "muted2": "#6f7a8d",
+        "accent": "#6ea8fe",
+        "accent2": "#4f8ef7",
+        "violet": "#8b5cf6",
+        "ok": "#34d399",
+        "warn": "#fbbf24",
+        "danger": "#f87171",
+        "ok_bg": "#0f241d",
+        "warn_bg": "#251f10",
+        "danger_bg": "#251214",
+        "accent_bg": "#101a2b",
+        "track": "#0b0e14",
+        "ghost": "#3a1d22",
+        "scrollbar": "#3e4a5f",
+        "scrollbar_hover": "#5b6b85",
+        "white": "#ffffff",
+    },
+    "classic": {
+        "bg": "#0b0d12",
+        "sidebar": "#141821",
+        "panel": "#141821",
+        "panel2": "#1b202b",
+        "panel3": "#10141c",
+        "border": "#2a3140",
+        "border2": "#3b4658",
+        "btn_border": "#3b4658",
+        "text": "#e7ecf3",
+        "text2": "#c8d1df",
+        "muted": "#8b95a7",
+        "muted2": "#6f7a8d",
+        "accent": "#6ea8fe",
+        "accent2": "#4f8ef7",
+        "violet": "#8b5cf6",
+        "ok": "#34d399",
+        "warn": "#fbbf24",
+        "danger": "#f87171",
+        "ok_bg": "#0f241d",
+        "warn_bg": "#251f10",
+        "danger_bg": "#251214",
+        "accent_bg": "#101a2b",
+        "track": "#0b0e14",
+        "ghost": "#3a1d22",
+        "scrollbar": "#3e4a5f",
+        "scrollbar_hover": "#5b6b85",
+        "white": "#ffffff",
+    },
 }
+
+THEME_LABELS = {"modern": "现代", "classic": "经典"}
+LABEL_TO_THEME = {label: key for key, label in THEME_LABELS.items()}
+
+COLORS: dict[str, str] = dict(THEMES["modern"])
+_current_theme = "modern"
 
 LEVEL_COLORS = {
     "ok": COLORS["ok"],
     "warn": COLORS["warn"],
     "danger": COLORS["danger"],
 }
+
+_THEME_FILE = Path.home() / ".llama-config" / "ui.json"
+
+
+def load_theme_name() -> str:
+    try:
+        data = json.loads(_THEME_FILE.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return "modern"
+    name = data.get("theme") if isinstance(data, dict) else None
+    return name if name in THEMES else "modern"
+
+
+def save_theme_name(name: str) -> None:
+    if name not in THEMES:
+        return
+    try:
+        data: dict[str, object] = {}
+        try:
+            loaded = json.loads(_THEME_FILE.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                data = loaded
+        except (OSError, ValueError):
+            pass
+        data["theme"] = name
+        _THEME_FILE.parent.mkdir(parents=True, exist_ok=True)
+        _THEME_FILE.write_text(
+            json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8"
+        )
+    except OSError:
+        pass
+
+
+def current_theme() -> str:
+    return _current_theme
 
 
 def _pick_font(root: tk.Misc) -> str:
@@ -46,15 +126,28 @@ def _pick_font(root: tk.Misc) -> str:
     return "TkDefaultFont"
 
 
-def setup_theme(root: tk.Tk) -> None:
+def setup_theme(root: tk.Tk, theme: str = "modern") -> None:
+    global _current_theme, LEVEL_COLORS
+    if theme not in THEMES:
+        theme = "modern"
+    _current_theme = theme
+    COLORS.clear()
+    COLORS.update(THEMES[theme])
+    LEVEL_COLORS = {
+        "ok": COLORS["ok"],
+        "warn": COLORS["warn"],
+        "danger": COLORS["danger"],
+    }
+
     family = _pick_font(root)
     root.configure(bg=COLORS["bg"])
     try:
         root.option_add("*Font", (family, 9))
-        root.option_add("*TCombobox*Listbox.background", COLORS["panel2"])
+        root.option_add("*TCombobox*Listbox.background", COLORS["panel"])
         root.option_add("*TCombobox*Listbox.foreground", COLORS["text"])
-        root.option_add("*TCombobox*Listbox.selectBackground", COLORS["accent2"])
-        root.option_add("*TCombobox*Listbox.selectForeground", COLORS["white"])
+        root.option_add("*TCombobox*Listbox.selectBackground",
+                        COLORS["accent_bg"])
+        root.option_add("*TCombobox*Listbox.selectForeground", COLORS["accent"])
         root.option_add("*TCombobox*Listbox.font", (family, 9))
     except tk.TclError:
         pass
@@ -67,38 +160,56 @@ def setup_theme(root: tk.Tk) -> None:
 
     style.configure(
         "TCombobox",
-        fieldbackground=COLORS["panel3"],
-        background=COLORS["panel3"],
+        fieldbackground=COLORS["panel"],
+        background=COLORS["panel"],
         foreground=COLORS["text"],
         arrowcolor=COLORS["muted"],
-        bordercolor=COLORS["border"],
+        bordercolor=COLORS["border2"],
         lightcolor=COLORS["border"],
         darkcolor=COLORS["border"],
         insertcolor=COLORS["text"],
+        selectbackground=COLORS["accent_bg"],
+        selectforeground=COLORS["text"],
         padding=4,
     )
     style.map(
         "TCombobox",
-        fieldbackground=[("readonly", COLORS["panel3"])],
+        fieldbackground=[("readonly", COLORS["panel"])],
         foreground=[("readonly", COLORS["text"])],
-        bordercolor=[("focus", COLORS["accent"])],
-        selectbackground=[("readonly", COLORS["panel3"])],
+        bordercolor=[("focus", COLORS["accent"]), ("hover", COLORS["border2"])],
+        arrowcolor=[("hover", COLORS["accent"])],
+        selectbackground=[("readonly", COLORS["accent_bg"])],
         selectforeground=[("readonly", COLORS["text"])],
     )
     style.configure(
-        "TScale",
+        "Horizontal.TScale",
         background=COLORS["panel"],
-        troughcolor=COLORS["panel3"],
-        bordercolor=COLORS["border"],
+        troughcolor=COLORS["track"],
+        bordercolor=COLORS["track"],
         lightcolor=COLORS["accent"],
         darkcolor=COLORS["accent"],
+        sliderlength=12,
+        sliderrelief="flat",
+        borderwidth=0,
     )
     style.configure(
         "Vertical.TScrollbar",
-        background=COLORS["panel2"],
+        background=COLORS["scrollbar"],
         troughcolor=COLORS["bg"],
         bordercolor=COLORS["bg"],
-        arrowcolor=COLORS["muted"],
+        darkcolor=COLORS["scrollbar"],
+        lightcolor=COLORS["scrollbar"],
+        arrowcolor=COLORS["text2"],
+        gripcount=0,
+        relief="flat",
+        arrowsize=11,
+        width=12,
+    )
+    style.map(
+        "Vertical.TScrollbar",
+        background=[("active", COLORS["scrollbar_hover"]),
+                    ("pressed", COLORS["accent"])],
+        arrowcolor=[("active", COLORS["text"])],
     )
     style.configure("TPanedwindow", background=COLORS["bg"])
 
@@ -161,11 +272,11 @@ class Tooltip:
             tip.attributes("-topmost", True)
         except tk.TclError:
             pass
-        tip.configure(bg=COLORS["border"])
-        body = tk.Frame(tip, bg=COLORS["panel2"], padx=9, pady=6)
+        tip.configure(bg=COLORS["border2"])
+        body = tk.Frame(tip, bg=COLORS["panel"], padx=10, pady=7)
         body.pack(padx=1, pady=1)
         label(
-            body, self.text, size=8, color="text2", bg="panel2",
+            body, self.text, size=8, color="text2", bg="panel",
             justify="left", wraplength=self.wraplength,
         ).pack()
         tip.update_idletasks()
@@ -193,11 +304,13 @@ class Tooltip:
 def button(parent, text, command=None, *, primary=False, small=False,
            bg="panel2", fg="text") -> tk.Button:
     if primary:
-        bg_color, fg_color = COLORS["accent2"], COLORS["white"]
-        active_bg = "#5d98f8"
+        bg_color, fg_color = COLORS["accent"], COLORS["white"]
+        active_bg = COLORS["accent2"]
+        border = COLORS["accent"]
     else:
-        bg_color, fg_color = COLORS[bg], COLORS[fg]
-        active_bg = "#242c3c"
+        bg_color, fg_color = COLORS["panel"], COLORS[fg]
+        active_bg = COLORS["panel2"]
+        border = COLORS["btn_border"]
     return tk.Button(
         parent,
         text=text,
@@ -210,11 +323,12 @@ def button(parent, text, command=None, *, primary=False, small=False,
         relief="flat",
         bd=0,
         highlightthickness=1,
-        highlightbackground=COLORS["border"] if not primary else bg_color,
-        highlightcolor=COLORS["border"],
-        padx=6 if small else 11,
-        pady=2 if small else 5,
+        highlightbackground=border,
+        highlightcolor=border,
+        padx=9 if small else 14,
+        pady=3 if small else 6,
         cursor="hand2",
+        font=("TkDefaultFont", 8 if small else 9),
     )
 
 
@@ -223,13 +337,13 @@ def entry(parent, textvariable=None, width=10) -> tk.Entry:
         parent,
         textvariable=textvariable,
         width=width,
-        bg=COLORS["panel3"],
+        bg=COLORS["panel"],
         fg=COLORS["text"],
         insertbackground=COLORS["text"],
         relief="flat",
         bd=0,
         highlightthickness=1,
-        highlightbackground=COLORS["border"],
+        highlightbackground=COLORS["border2"],
         highlightcolor=COLORS["accent"],
         disabledbackground=COLORS["panel3"],
         disabledforeground=COLORS["muted"],
@@ -246,7 +360,7 @@ def checkbutton(parent, text, variable, *, highlight=False) -> tk.Checkbutton:
         fg=COLORS["text2"],
         activebackground=COLORS["panel"],
         activeforeground=COLORS["text"],
-        selectcolor=COLORS["panel3"],
+        selectcolor=COLORS["panel"],
         highlightthickness=0,
         bd=0,
         anchor="w",
@@ -255,7 +369,7 @@ def checkbutton(parent, text, variable, *, highlight=False) -> tk.Checkbutton:
 
 
 class Card(tk.Frame):
-    """带标题的卡片。"""
+    """白色圆角感卡片（浅色 1px 边框 + 宽松留白）。"""
 
     def __init__(self, parent, title: str, subtitle: str = "", **kwargs):
         super().__init__(
@@ -267,16 +381,16 @@ class Card(tk.Frame):
         )
         self.grid_columnconfigure(0, weight=1)
         head = tk.Frame(self, bg=COLORS["panel"])
-        head.grid(row=0, column=0, sticky="ew", padx=12, pady=(10, 4))
+        head.grid(row=0, column=0, sticky="ew", padx=20, pady=(15, 4))
         head.grid_columnconfigure(0, weight=1)
-        label(head, title, size=10, bold=True).grid(row=0, column=0, sticky="w")
+        label(head, title, size=12, bold=True).grid(row=0, column=0, sticky="w")
         self.head = head
         self.subtitle = label(head, subtitle, size=8, color="muted")
         if subtitle:
             self.subtitle.grid(row=0, column=1, sticky="e")
 
         self.body = tk.Frame(self, bg=COLORS["panel"])
-        self.body.grid(row=1, column=0, sticky="nsew", padx=12, pady=(2, 11))
+        self.body.grid(row=1, column=0, sticky="nsew", padx=20, pady=(4, 16))
         self.body.grid_columnconfigure(0, weight=1)
         self.grid_rowconfigure(1, weight=1)
 
@@ -298,12 +412,14 @@ class Collapsible(tk.Frame):
         )
         self.header.grid(row=0, column=0, sticky="ew")
         self.header.grid_columnconfigure(0, weight=1)
-        self.title_label = label(self.header, "", size=9, color="text2", bg="panel3")
-        self.title_label.grid(row=0, column=0, sticky="w", padx=10, pady=7)
+        self.title_label = label(
+            self.header, "", size=10, bold=True, color="text", bg="panel3"
+        )
+        self.title_label.grid(row=0, column=0, sticky="w", padx=14, pady=10)
         self.hint_label = label(self.header, hint, size=8, color="muted", bg="panel3")
-        self.hint_label.grid(row=0, column=1, sticky="e", padx=(0, 8))
-        self.arrow = label(self.header, "", size=8, color="muted", bg="panel3")
-        self.arrow.grid(row=0, column=2, sticky="e", padx=(0, 10))
+        self.hint_label.grid(row=0, column=1, sticky="e", padx=(0, 10))
+        self.arrow = label(self.header, "", size=8, color="accent", bg="panel3")
+        self.arrow.grid(row=0, column=2, sticky="e", padx=(0, 14))
 
         self.body = tk.Frame(self, bg=COLORS["panel"])
         for widget in (self.header, self.title_label, self.hint_label, self.arrow):
@@ -312,9 +428,9 @@ class Collapsible(tk.Frame):
 
     def _render(self) -> None:
         self.title_label.configure(text=self._title)
-        self.arrow.configure(text="收起" if self._open else "展开")
+        self.arrow.configure(text="收起 ▴" if self._open else "展开 ▾")
         if self._open:
-            self.body.grid(row=1, column=0, sticky="ew", pady=(10, 0))
+            self.body.grid(row=1, column=0, sticky="ew", pady=(14, 2))
         else:
             self.body.grid_remove()
 
@@ -388,15 +504,15 @@ class Meter(tk.Canvas):
         self.delete("all")
         width = max(self.winfo_width(), 10)
         h = self._height
-        self.create_rectangle(0, 0, width, h, fill="#0b0e14", outline=COLORS["border"])
+        self.create_rectangle(0, 0, width, h, fill=COLORS["track"], outline="")
         maximum = max(self.limit, self.value, self.ghost, 0.001)
         if self.ghost:
             gw = min(width, width * self.ghost / maximum)
-            self.create_rectangle(0, 0, gw, h, fill="#3a1d22", outline="")
+            self.create_rectangle(0, 0, gw, h, fill=COLORS["ghost"], outline="")
         if self.value:
             vw = min(width, width * self.value / maximum)
             overflow = self.limit and self.value > self.limit
-            fill = "#c98a2b" if overflow else COLORS["ok"]
+            fill = COLORS["danger"] if overflow else COLORS["accent"]
             self.create_rectangle(0, 0, vw, h, fill=fill, outline="")
         if self.limit:
             lx = min(width - 1, width * self.limit / maximum)
@@ -409,7 +525,7 @@ class CompareBar(tk.Canvas):
     def __init__(self, parent, height=9, color=None):
         super().__init__(parent, height=height, bg=COLORS["panel"], highlightthickness=0, bd=0)
         self._h = height
-        self._color = color or COLORS["ok"]
+        self._color = color or COLORS["accent"]
         self.value = 0.0
         self.limit = 0.0
         self.bind("<Configure>", lambda _e: self.redraw())
@@ -424,7 +540,7 @@ class CompareBar(tk.Canvas):
         width = max(self.winfo_width(), 10)
         h = self._h
         maximum = max(self.value, self.limit, 0.001) * 1.08
-        self.create_rectangle(0, 0, width, h, fill="#0b0e14", outline=COLORS["border"])
+        self.create_rectangle(0, 0, width, h, fill=COLORS["track"], outline="")
         if self.value:
             w = min(width - 1, width * self.value / maximum)
             self.create_rectangle(0, 0, w, h, fill=self._color, outline="")
