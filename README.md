@@ -7,7 +7,7 @@
 
 ## 功能
 
-- **CLI 闭环**：`estimate / recommend / benchmark / history / audit / export / upgrade`，所有命令支持 `--json`。
+- **CLI 闭环**：`estimate / recommend / benchmark / history / audit / export / upgrade / gui`，除 `gui` 外的命令均支持 `--json`。
 - **显存账本**：权重 + KV + compute + overhead 分项估算，输出置信区间、置信度与瓶颈判断。
 - **自动调参 MVP**：网格搜索 + 估算剪枝，候选数 ≤50；子进程隔离、超时、OOM / 启动失败捕获、停止回滚、最终配置稳定性复测。
 - **基准测试**：TTFT、tokens/s、显存峰值、RSS 峰值；支持 warmup、重复 ≥3 次、均值 / 中位数 / 标准差。
@@ -17,7 +17,9 @@
 - **完整参数配置表**：按 llama.cpp 官方参数文档补齐模型加载、MoE / RoPE、采样与生成、KV / 缓存、服务与扩展参数；每个参数带悬停说明，点击 `?` 可打开完整参数文档并定位到对应参数。
 - **推荐解释**：显存账本、瓶颈、参数取舍、置信度、质量与 OOM 风险。
 - **配置导出**：llama-server 启动参数、shell 脚本、JSON。
-- **Tkinter 薄展示层**：保留原有可视化界面，与 core 解耦；指标名支持悬停解释，顶栏提供完整指标词典。
+- **Tkinter 薄展示层**：与 core 解耦的暗色图形界面；指标名支持悬停解释，顶栏提供完整指标词典、参数文档与硬件检测入口。
+- **两套界面布局**：顶栏「主题」下拉可在 **现代**（侧栏 + `配置 / 估算 / 对比 / 运行` 分页）与 **经典**（单页双栏）之间切换；切换保留当前配置与页面，选择记录在 `~/.llama-config/ui.json`。
+- **实时日志与文档窗口**：运行日志窗口打开后每 600ms 自动拉取最新输出，位于底部时自动跟随、上翻时保持位置；参数文档、指标说明与日志均带纵向滚动条并支持鼠标滚轮。
 
 ## 安装与运行
 
@@ -32,6 +34,13 @@ llama-config --version
 ```
 
 `llama-server` 需要在 `PATH` 中，或在参数里用 `--server` 指定完整路径。
+
+### 界面速览
+
+- **现代布局**（默认）：左侧栏切换 `配置 / 估算 / 对比 / 运行`；`配置` 页集中参数卡片，`估算` 页展示显存账本与建议，`对比` 页并排比较候选配置，`运行` 页管理进程、日志与基准。
+- **经典布局**：沿用早期单页双栏，左侧配置、右侧指标同屏显示。
+- 顶栏可切换目标模式与预设、查看指标说明 / 参数文档、检测硬件、保存预设，以及切换界面主题。
+- 「查看日志」窗口会持续刷新 llama-server 输出，无需关闭重开。
 
 ### 可选依赖
 
@@ -106,7 +115,7 @@ llama-config upgrade --yes
 - 默认本地运行，不上传模型、路径、基准或历史数据。
 - AI 审计默认关闭；启用后只发送脱敏参数（不含模型路径、服务地址、alias），且默认仅允许 localhost 端点。
 - 历史库默认位于 `~/.llama-config/history.sqlite3`。
-- 预设位于系统配置目录下的 `llama-config/presets.toml`。
+- 预设位于系统配置目录下的 `llama-config/presets.toml`；界面主题偏好位于 `~/.llama-config/ui.json`。
 - `upgrade` 仅在用户显式执行 `--yes` 或 GUI 确认后调用本机 `winget`，不会后台上传数据。
 - 路径参数通过 argv 列表传递给子进程，不经过 shell 拼接，避免命令注入。
 
@@ -147,8 +156,8 @@ llama_config/
     guard.py         启动前预检 / 停止后释放校验
     service.py       组合成 UI 状态
   ui/
-    theme.py         暗色主题与控件
-    main_window.py   主窗口
+    theme.py         暗色调色板、现代 / 经典布局主题与通用控件
+    main_window.py   主窗口（现代侧栏 / 经典单页、日志与文档窗口）
 docs/                方案、计划与原型
 tests/               core / CLI 单元测试
 ```
@@ -164,10 +173,11 @@ tests/               core / CLI 单元测试
 ## 测试
 
 ```bash
-python -m unittest discover -s tests -v
+pip install -e ".[dev]"
+python -m pytest -q
 ```
 
-覆盖 GGUF 解析、显存估算与置信区间、策略收敛、校验阻断、命令行构建、TOML 预设、进程状态机、基准与 SSE 解析、SQLite 历史与校准、自动调参剪枝 / OOM / 回滚 / 稳定性复测、推荐解释、AI 审计脱敏与响应解析、llama-server 兼容性诊断与升级辅助、CLI 七个命令与 `--json`。
+覆盖 GGUF 解析、显存估算与置信区间、策略收敛、校验阻断、命令行构建、TOML 预设、进程状态机、基准与 SSE 解析、SQLite 历史与校准、自动调参剪枝 / OOM / 回滚 / 稳定性复测、推荐解释、AI 审计脱敏与响应解析、llama-server 兼容性诊断与升级辅助、CLI 七个命令与 `--json`；当前 147 项通过。
 
 ## 设计约束
 
