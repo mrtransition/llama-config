@@ -234,6 +234,49 @@ llama-config export --model model.gguf --format shell --include-secrets --out ru
 
 预览、实际启动和导出共用同一套 argv 构建逻辑，不会出现三套参数拼接。Windows 下 `llama-server` 格式的预览 / 复制使用 cmd 兼容引号，可直接在 PowerShell / cmd 中运行；POSIX 平台使用 `shlex` 格式。导出默认对 `--api-key` 使用 `<redacted>` 占位符，避免把密钥意外提交到仓库或发给他人；只有显式加 `--include-secrets` 才会输出真实值。
 
+### 步骤 8（可选）：质量护栏
+
+显存和吞吐之外，再做一次轻量质量回归：
+
+```bash
+llama-config quality --model model.gguf --out quality.json
+```
+
+已有服务时可直接复用：
+
+```bash
+llama-config quality --model model.gguf --url http://127.0.0.1:18080 --json
+```
+
+它会在内置 12 道固定选择题上做贪心解码评分，适合检查量化 / KV cache / 上下文参数变更是否造成明显退化。详细用法、基线对比与退出码见 8.5。
+
+### 步骤 9（可选）：生成可分享配方
+
+把本次配置、模型指纹、硬件、估算、基准与质量报告打包成一个脱敏 JSON：
+
+```bash
+llama-config recipe create --model model.gguf \
+  --ctx 32768 --ngl 32 --benchmark report.json --quality quality.json \
+  --name my-rig --out recipe.json
+llama-config recipe show recipe.json
+```
+
+别人拿到配方后，只需提供自己的模型路径即可复现配置：
+
+```bash
+llama-config recipe apply recipe.json --model D:/models/model.gguf --out config.json
+llama-config benchmark --model D:/models/model.gguf --config config.json
+```
+
+### 步骤 10（可选）：插件与模型来源
+
+```bash
+llama-config plugins --json
+llama-config models --source local --model-dir D:/models --query qwen --json
+```
+
+自定义 prompt 集、指标采集器与模型来源通过 `--plugin file.py` 注册，详见 8.5。
+
 ---
 
 ## 4. AI 参数审计
@@ -567,13 +610,17 @@ llama-config benchmark --model model.gguf \
 | `--repeat` | 3 | 计入统计的重复次数 |
 | `--warmup` | 1 | 预热次数，不计入统计 |
 | `--max-tokens` | 128 | 每次生成长度 |
-| `--prompt` | 内置 3 条 | 可重复传入自定义提示词 |
+| `--prompt` | 空 | 可重复传入自定义提示词；指定后覆盖 prompt 集 |
+| `--prompt-set` | `default` | 使用注册的 prompt 集，可来自插件 |
+| `--plugin` | 空 | 加载插件文件，可重复传入 |
+| `--metric` | 空 | 运行指定指标采集器，可重复传入 |
+| `--no-entry-points` | 关闭 | 不自动发现 `llama_config.plugins` entry point |
 | `--startup-timeout` | 120 | 自行启动时的就绪超时 |
 | `--request-timeout` | 300 | 单次请求超时 |
 | `--url` | 空 | 使用已有服务，不自行启动 |
-| `--out` | 空 | 额外写出 JSON 报告 |
+| `--out` | 空 | 额外写出 JSON 报告（含 `plugin_metrics`） |
 
-统计会给出均值 / 中位数 / 标准差，并记录显存峰值与 RSS 峰值。
+统计会给出均值 / 中位数 / 标准差，并记录显存峰值与 RSS 峰值。使用 `--metric` 时，插件采集结果写入报告顶层 `plugin_metrics` 字段。
 
 ### 8.2 GUI 基准
 
@@ -585,6 +632,8 @@ llama-config benchmark --model model.gguf \
 - 勾选“冷启动”只标记本次结果并记录启动耗时；严格冷 / 热对比建议在“刚启动”和“跑过一轮后”各采一次。
 
 **保存报告** 输出的 JSON 包含配置摘要、模型 SHA256、冷启动标记、prompt 集与指标采样。
+
+同一卡片中的 **质量护栏** 会在当前运行中的服务上执行 12 道固定选择题；完成后显示正确数 / 总数 / 准确率，并可用 **保存质量** 导出 JSON。GUI 不做基线对比与退出码判断，需要回归护栏时使用 CLI `quality --baseline`。
 
 ### 8.3 历史库与校准
 
@@ -614,7 +663,7 @@ llama-config benchmark --model model.gguf \
 
 ### 8.5 质量护栏、配方与插件（v1.0）
 
-**质量护栏**
+#### 8.5.1 质量护栏
 
 ```bash
 # 自行启动服务并运行内置 12 道选择题
@@ -625,36 +674,174 @@ llama-config quality --model model.gguf --url http://127.0.0.1:18080 \
   --baseline quality-baseline.json --max-drop 0.05 --json
 ```
 
-- 固定任务集 `builtin-v1`，贪心解码（temperature 0、top-k 1、固定 seed），按选项字母评分。
-- 退出码：全部任务成功且护栏通过为 0；请求错误为 1；基线护栏未通过为 3。
-- GUI 在基准卡片点击 **质量护栏**，完成后可 **保存质量**。
-- 它用于检查量化 / KV cache / 参数变更是否造成明显退化，不是通用能力榜单。
+常用参数：
 
-**配置配方**
+| 参数 | 默认 | 说明 |
+|---|---|---|
+| `--url` | 空 | 复用已有服务；省略则自行启动 `llama-server` |
+| `--max-tokens` | 8 | 每题最大生成 token 数，建议保持很短 |
+| `--timeout` | 120 | 单题请求超时（秒） |
+| `--baseline` | 空 | 基线质量报告 JSON，或含 `quality` 字段的配方 |
+| `--max-drop` | 0.05 | 相对基线允许的最大准确率下降幅度 |
+| `--out` | 空 | 写出质量报告 JSON |
+| `--startup-timeout` | 120 | 自行启动时的就绪超时 |
+
+评分方式：
+
+- 任务集固定为 `builtin-v1`，共 12 道 A/B/C/D 选择题，覆盖数学、逻辑、代码、中文、上下文检索与指令遵循。
+- 请求 `POST /completion` 使用贪心解码：`temperature=0`、`top_k=1`、`top_p=1`、固定 `seed=42`、关闭 prompt cache。
+- 从输出中提取首个独立选项字母并与期望答案比较；报告记录每题期望、实际、原始输出、延迟与错误。
+- 报告字段：`task_set`、`total`、`correct`、`accuracy`（0–1）、`tasks`、`guard`、`error`。
+
+基线回归流程：
 
 ```bash
+# 1. 在已知可接受的配置上建立基线
+llama-config quality --model model.gguf --out quality-baseline.json
+
+# 2. 修改量化 / KV / ctx 等参数后复测，并与基线比较
+llama-config quality --model model.gguf \
+  --baseline quality-baseline.json --max-drop 0.05 --out quality-candidate.json --json
+```
+
+退出码：
+
+| 退出码 | 含义 |
+|---|---|
+| 0 | 所有任务请求成功，且无基线或护栏通过 |
+| 1 | 至少一个任务请求失败，或参数/文件错误 |
+| 3 | 请求成功，但基线护栏未通过（`accuracy` 下降超过 `--max-drop`） |
+
+GUI 在基准卡片点击 **质量护栏**，完成后可 **保存质量**；GUI 只显示本次结果，不做基线对比。
+
+> 质量护栏是**轻量回归工具**：固定小题集、贪心解码、无外部依赖，不承诺覆盖模型通用能力，也不应替代业务评测。q4_0 KV 等取舍仍应结合第 8.4 节阈值与实际任务判断。
+
+#### 8.5.2 配置配方（recipe）
+
+```bash
+# 创建：可带基准 / 质量报告
 llama-config recipe create --model model.gguf --ctx 32768 --ngl 32 \
   --benchmark report.json --quality quality.json --name my-rig --out recipe.json
+
 llama-config recipe validate recipe.json --json
 llama-config recipe show recipe.json
+
+# 应用：注入本地模型与服务路径
 llama-config recipe apply recipe.json --model D:/models/model.gguf \
   --server llama-server --port 18080 --out config.json --json
 ```
 
-- 配方 schema v1 包含模型指纹、硬件快照、声明式配置、估算、基准与质量报告。
-- 默认不保存 API key 与本地绝对路径，模型路径使用 `model.gguf` 占位；应用时用 `--model` 注入本地文件。`--include-secrets` 才会保留敏感字段，分享前请确认。
-- `recipe apply --out` 写出的配置可直接传给 `estimate / benchmark / export --config`。
+`recipe create` 复用 `estimate / benchmark` 的配置参数（`--ctx / --ngl / --kv / --parallel / --flash / --host / --port / --config` 等），并额外支持：
 
-**插件**
+| 参数 | 说明 |
+|---|---|
+| `--name` / `--description` | 配方名称与说明 |
+| `--benchmark` | 嵌入基准报告 JSON |
+| `--quality` | 嵌入质量报告 JSON |
+| `--out` | 配方 JSON 输出路径（必填） |
+| `--include-secrets` | 显式保留 API key 与本地绝对路径；默认脱敏 |
+| `--db` | 估算校准使用的历史库 |
 
-```bash
-llama-config plugins --json
-llama-config benchmark --model model.gguf --plugin ./my_plugin.py \
-  --prompt-set custom --metric my_metrics --out report.json
-llama-config models --source local --model-dir D:/models --query qwen --json
+配方结构（schema v1）：
+
+```json
+{
+  "schema_version": 1,
+  "name": "my-rig",
+  "description": "",
+  "created_at": "2026-12-22T07:00:00Z",
+  "generator": {"name": "llama-config", "version": "1.0.0"},
+  "model": {"filename": "model.gguf", "display_name": "...", "sha256": "...", "arch": "qwen2", "quant": "Q4_K_M"},
+  "hardware": {"gpu_name": "...", "vram_gb": 12.0, "backend": "CUDA"},
+  "config": {"model_path": "model.gguf", "server_path": "llama-server", "ctx_size": 32768, "ngl": 32},
+  "estimate": {"gpu_total_gb": 5.5, "status": "FULL_GPU"},
+  "benchmark": {"schema_version": 2, "metrics": {}, "plugin_metrics": {}},
+  "quality": {"schema_version": 1, "task_set": "builtin-v1", "correct": 12, "total": 12, "tasks": []}
+}
 ```
 
-插件文件提供 `register(registry)`，可注册 prompt 集、指标采集器和模型来源；也可以安装带 entry point 组 `llama_config.plugins` 的包自动发现。指标采集器收到的上下文已脱敏，不包含 API key；结果写入基准报告的 `plugin_metrics`。
+脱敏规则（默认）：
+
+- 移除 `api_key`，不写入本地绝对路径：`model_path` 统一写作 `model.gguf`，`server_path` 恢复为 `llama-server`，`model_draft / lora / lora_scaled / mmproj / grammar` 等路径只保留文件名。
+- `model_url` 去除用户名 / 密码与查询参数；模型元数据只保留文件名、指纹、架构、量化与体积信息。
+- 嵌入的基准 / 质量报告同样清除 `api_key`，基准中的 `config_summary.config` 也会重新脱敏。
+- `--include-secrets` 是显式例外，会保留 API key 与本机路径；分享前请检查。
+
+`recipe apply` 行为：
+
+- 以配方配置为底，`--model` 注入本地 GGUF 路径并更新显示名；若配方 `config.alias` 为空则按模型生成 alias。
+- `--server / --host / --port` 覆盖对应本地运行参数；`--out` 写出配置 JSON（结构与 `export --format json` 兼容），可直接传给 `estimate / benchmark / audit / export --config`。
+- 配方使用 `model.gguf` 占位且未提供 `--model` 时会报错；默认输入输出不包含 API key。
+- `recipe apply` 输出的 `config.json` 可继续用于导出，例如：
+  ```bash
+  llama-config export --model D:/models/model.gguf --config config.json --format powershell --out run.ps1
+  ```
+
+#### 8.5.3 插件与模型来源
+
+```bash
+# 查看当前已加载的 prompt 集、指标采集器和模型来源
+llama-config plugins --json
+
+# 使用插件 prompt 集与指标采集器运行基准
+llama-config benchmark --model model.gguf --plugin ./my_plugin.py \
+  --prompt-set custom --metric my_metrics --out report.json
+
+# 本地模型来源（默认扫描 LLAMA_CONFIG_MODEL_DIRS 与 ~/.llama-config/models）
+llama-config models --source local --model-dir D:/models --query qwen --json
+
+# 使用插件提供的模型来源
+llama-config models --plugin ./my_plugin.py --source fake --json
+```
+
+插件文件需要提供 `register(registry)`；`--plugin` 可重复传入，也可通过 entry point 组 `llama_config.plugins` 自动发现（`--no-entry-points` 可关闭自动发现）。最小示例：
+
+```python
+# my_plugin.py
+from llama_config.core.plugins import ModelCandidate
+
+def register(registry):
+    registry.register_prompt_set(
+        "custom",
+        description="我的性能 / 业务 prompt 集",
+        prompts=[
+            "用一句话解释什么是 KV cache。",
+            "Write a Python function that reverses a linked list.",
+        ],
+    )
+
+    def collect(context):
+        # context.config 是脱敏配置（不含 api_key）
+        # context.model / hardware / metrics 为本次基准上下文
+        return {
+            "ctx": context.config.get("ctx_size"),
+            "tokens_per_second": context.metrics.get("tokens_per_second"),
+        }
+    registry.register_metric_collector("my_metrics", collect)
+
+    def search(query="", limit=20):
+        return [
+            ModelCandidate(
+                id="fake:qwen", name="qwen.gguf",
+                url="https://example.com/qwen.gguf",
+            )
+        ][:limit]
+    registry.register_model_source("fake", search)
+```
+
+| 注册项 | API | 使用位置 |
+|---|---|---|
+| prompt 集 | `registry.register_prompt_set(name, prompts=[...], description="")` | `benchmark --prompt-set NAME` |
+| 指标采集器 | `registry.register_metric_collector(name, fn)` | `benchmark --metric NAME` |
+| 模型来源 | `registry.register_model_source(name, search_fn)` 或带 `name` / `search(query, limit)` 的对象 | `models --source NAME` |
+
+说明：
+
+- 指标采集器收到 `MetricContext`：`config`（`to_public_dict()` 脱敏结果）、`model`（无本地路径元数据）、`hardware`、`base_url`、`llama_version`、`metrics`（本次聚合指标）。
+- 单个采集器抛异常不会中断基准，该采集器结果为 `{"error": "..."}`，其余指标照常写入报告。
+- 自定义 collector 返回值必须是字典（或可转成 `{"value": ...}`）；结果写入基准报告顶层 `plugin_metrics`，`recipe create --benchmark` 会一并嵌入。
+- 插件是本机受信任代码：`--plugin` 与 entry point 会自动 import 并执行，请只加载可信来源；entry point 失败时 `plugins` 子命令会在 `errors` / stderr 显示警告，显式 `--plugin` 加载失败会使命令返回 1。
+- core 仍只依赖标准库；插件无需额外运行时依赖。
 
 ---
 
@@ -744,15 +931,15 @@ host = "127.0.0.1"
 推荐验收流程：
 
 ```text
-estimate → recommend → audit（可选）→ benchmark
-→ history best → export → 启动服务 → 客户端验证
+estimate → recommend → audit（可选）→ benchmark → quality（可与基线对比）
+→ history best → recipe create → recipe apply → export → 启动服务 → 客户端验证
 ```
 
 GUI 流程：
 
 ```text
-选模型 → 应用省内存推荐 → 看估算与校验 → 启动 → 运行基准
-→ 停止 → 确认显存释放
+选模型 → 应用省内存推荐 → 看估算与校验 → 启动 → 运行基准 → 质量护栏
+→ 保存报告 / 保存质量 → 停止 → 确认显存释放
 ```
 
 ---
@@ -771,6 +958,16 @@ GUI 流程：
 | 显存估算超限 | ctx / np / ngl 过大 | 应用推荐；优先 q8_0 + np=1，再降 ngl/ctx |
 | 基准请求失败 | 服务未就绪 / 端口不对 | 等“运行中”再采；检查 `/health` |
 | `benchmark` 提示端口占用 | 已有服务占用 18080 | 先停止，或用 `--port` 换端口，或用 `--url` 指向已有服务 |
+| `quality` 请求失败 / 退出码 1 | 服务未就绪、端点不支持 `/completion` 或超时 | 等“运行中”再测；检查 `--url`，或增大 `--timeout` |
+| `quality` 退出码 3 | 准确率相对基线下降超过 `--max-drop` | 查看失败任务与 `guard.delta`；确认是质量退化还是基线过旧 |
+| `quality --baseline` 报格式错误 | 基线不是质量报告，也不含 `quality` 字段 | 用 `quality --out` 生成的 JSON，或 `recipe create --quality` 的配方 |
+| `recipe apply` 报占位模型路径 | 配方默认脱敏，`model_path` 是 `model.gguf` | 追加 `--model /path/to/model.gguf` |
+| `recipe validate` 返回 1 | schema 版本、配置范围、缺少报告字段 | 按 `issues` 修正；不要手工把 `schema_version` 改成未知值 |
+| `recipe create` 后找不到本地路径 | 默认脱敏行为 | 属于预期；分享用默认配方，`--include-secrets` 才会保留本机路径与 API key |
+| `--plugin` 加载失败 | 文件不存在、缺少 `register(registry)` 或注册冲突 | 检查报错与 `register` 签名；`plugins --json` 可查看能力与错误 |
+| entry point 插件有警告 | 已安装插件 import / 注册失败 | `plugins --json` 的 `errors` 会列出；修复插件或卸载，`--no-entry-points` 跳过 |
+| `models` 找不到模型 | 模型不在扫描目录 / 关键字不匹配 | 用 `--model-dir` 追加目录，或去掉 `--query` |
+| `plugin_metrics` 某项是 `error` | 该指标采集器运行异常 | 查看错误信息；其他基准指标与采集器仍有效 |
 | `history best` 没有记录 | 还没跑过成功基准 | 先运行 `benchmark` |
 | `audit --from-history` 没有记录 | 历史库无匹配项 | 去掉 `--from-history`，或先跑 `benchmark` |
 | `AI 审计：unavailable` | AI 端点未启动 / 地址错误 | 启动本地端点，或用 `--ai-endpoint` 指定 |
@@ -793,8 +990,11 @@ GUI 流程：
 | 基准历史库 | `~/.llama-config/history.sqlite3`（可用 `--db` 覆盖） |
 | 日志 | `~/.llama-config/logs/llama-server-<时间>.log` |
 | 基准报告 | CLI 用 `--out` 指定；GUI“保存报告”默认 `llama-config-benchmark.json` |
-| 代码 | `llama_config/core/`（无 GUI 依赖）、`llama_config/ui/`（Tkinter） |
-| 测试 | `tests/` |
+| 质量报告 | CLI `quality --out` 指定；GUI“保存质量”默认 `llama-config-quality.json` |
+| 配置配方 | `recipe create --out` / `recipe apply --out` 指定，无默认落盘位置 |
+| 插件 | `--plugin <file.py>` 或 entry point 组 `llama_config.plugins`；本地模型来源目录见 `LLAMA_CONFIG_MODEL_DIRS` 与 `~/.llama-config/models` |
+| 代码 | `llama_config/core/`（无 GUI 依赖）、`llama_config/ui/`（Tkinter）；新增 `recipe.py`、`quality.py`、`plugins.py` |
+| 测试 | `tests/`（v1.0 新增 `test_v1_features.py`） |
 
 运行测试：
 
@@ -816,7 +1016,8 @@ python -m unittest discover -s tests -v
 - AI 审计是**非确定性建议**：模型可能误判或幻觉，不能作为放行依据；默认仅 localhost，远程需显式 `--allow-remote-ai`。
 - AI 审计当前只在 CLI 提供，GUI 尚未集成。
 - 自动调参不承诺固定低延迟返回，按预算执行；候选硬上限为 50。
-- 质量护栏是轻量回归工具：内置任务集、贪心解码、无外部依赖，不承诺覆盖模型通用能力。
+- 质量护栏是轻量回归工具：内置任务集、贪心解码、无外部依赖，不承诺覆盖模型通用能力；GUI 只运行本次护栏，不做基线对比。
+- 配方创建 / 校验 / 应用与插件管理当前只在 CLI 提供；GUI 可运行并保存质量护栏。
 - 插件是本机受信任代码；`--plugin` 与 entry point 会自动 import 并执行插件模块，请只加载可信来源。配方默认脱敏，但 `--include-secrets` 会保留 API key 与本地路径。
 - GitHub Actions CI 只运行单元测试与估算回归，不包含真实 GGUF 模型；历史性能验收需要在本地用目标模型和硬件运行基准。
 - 工具不修改模型权重，也不承诺比默认配置更快；收益来自显式化的配置选择与实测验证。
