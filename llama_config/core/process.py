@@ -18,6 +18,7 @@ import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
 
+from .command import mask_command
 from .config import DEFAULT_PORT, ProcessState
 
 _CREATE_NO_WINDOW = 0x08000000 if os.name == "nt" else 0
@@ -93,7 +94,7 @@ class ProcessManager:
             self._set_state(ProcessState.FAILED, f"无法创建日志文件：{exc}")
             return False
 
-        self._log_fh.write("$ " + " ".join(argv) + "\n")
+        self._log_fh.write("$ " + mask_command(argv) + "\n")
         self._log_fh.flush()
         self._stop_requested = False
         self._set_state(ProcessState.STARTING, "正在启动 llama-server…")

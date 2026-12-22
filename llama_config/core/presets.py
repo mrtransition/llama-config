@@ -80,7 +80,6 @@ _FIELD_TO_KEY = {
     "context_shift": "context-shift",
     "no_mmap": "no-mmap",
     "mlock": "mlock",
-    "api_key": "api-key",
     "threads_http": "threads-http",
     "cont_batching": "cont-batching",
     "spec_type": "spec-type",

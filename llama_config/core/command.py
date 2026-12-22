@@ -12,6 +12,33 @@ def _fmt_float(value: float) -> str:
     return text or "0"
 
 
+_SENSITIVE_ARG_FLAGS = {"--api-key"}
+
+
+def mask_argv(argv: list[str]) -> list[str]:
+    masked: list[str] = []
+    redact_next = False
+    for arg in argv:
+        if redact_next:
+            masked.append("<redacted>")
+            redact_next = False
+            continue
+        if arg.startswith("--api-key="):
+            masked.append("--api-key=<redacted>")
+            continue
+        masked.append(arg)
+        if arg in _SENSITIVE_ARG_FLAGS:
+            redact_next = True
+    return masked
+
+
+def mask_command(argv: list[str]) -> str:
+    masked = mask_argv(argv)
+    if hasattr(shlex, "join"):
+        return shlex.join(masked)
+    return " ".join(shlex.quote(arg) for arg in masked)
+
+
 class CommandBuilder:
     def build_argv(
         self,
@@ -176,6 +203,4 @@ class CommandBuilder:
         """用于 UI 展示；与 `Popen` 共享 build_argv 的结果。"""
 
         argv = self.build_argv(config, **kwargs)
-        if hasattr(shlex, "join"):
-            return shlex.join(argv)
-        return " ".join(shlex.quote(a) for a in argv)
+        return mask_command(argv)

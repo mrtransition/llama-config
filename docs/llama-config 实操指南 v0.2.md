@@ -1,8 +1,15 @@
-# llama-config v0.7 实操指南
+# llama-config v0.8 实操指南
 
-> 文件名沿用 v0.2，便于已有链接继续访问；内容已更新到 v0.7。
+> 文件名沿用 v0.2，便于已有链接继续访问；内容已更新到 v0.8。
 
 本文档面向第一次使用 `llama-config` 的用户，按“安装 → 估算 → 调参 → 基准 → 审计 → 导出”的顺序给出可照做的步骤，并解释每一步在验证什么。
+
+v0.8 的主要变化：
+
+- 密钥安全加固：`--api-key` 不再进入 AI 审计、预设、SQLite 历史、JSON 导出、进程日志与命令预览；GUI 输入框掩码显示。
+- `export` 默认脱敏 API key（占位符 `<redacted>`）；需要可运行的真实命令时显式加 `--include-secrets`。
+- 基准报告 schema 升级到 v2，记录 llama.cpp 版本、硬件快照、完整脱敏配置与样本统计，加载旧报告时兼容 v1。
+- 新增 CI 单测矩阵与标签触发的 Windows exe 构建 / Release 流程。
 
 v0.7 的主要变化：
 
@@ -205,9 +212,12 @@ llama-config audit --model model.gguf --from-history --current-hardware \
 llama-config export --model model.gguf --format llama-server
 llama-config export --model model.gguf --format shell --out run.sh
 llama-config export --model model.gguf --format json
+
+# 确需把真实 API key 写入可运行脚本时显式开启
+llama-config export --model model.gguf --format shell --include-secrets --out run.sh
 ```
 
-预览、实际启动和导出共用同一套 argv 构建逻辑，不会出现三套参数拼接。
+预览、实际启动和导出共用同一套 argv 构建逻辑，不会出现三套参数拼接。导出默认对 `--api-key` 使用 `<redacted>` 占位符，避免把密钥意外提交到仓库或发给他人；只有显式加 `--include-secrets` 才会输出真实值。
 
 ---
 
@@ -314,7 +324,9 @@ llama-config audit --model model.gguf --from-history \
 默认只允许 localhost 端点。发给端点的上下文经过白名单脱敏：
 
 - **发送**：模型架构、层数、量化、训练 ctx、权重体积、KV 体积；GPU / VRAM / RAM / 后端 / 驱动 / OS；最终参数（不含路径与服务地址）；显存账本；确定性校验结果；历史基准摘要。
-- **不发送**：模型文件路径、模型名 / alias、`llama-server` 路径、监听主机与端口、模型内容、提示词内容。
+- **不发送**：模型文件路径、模型名 / alias、`llama-server` 路径、监听主机与端口、API key、模型内容、提示词内容。
+
+API key 也不会写入预设文件 / 预设导出、SQLite 历史、JSON 导出、进程日志与命令预览；AI 端点若重定向到非 localhost 地址会被中止。导出真实启动命令时默认显示 `<redacted>`，需要真实密钥时显式加 `--include-secrets`。
 
 如果确实要用远程端点，必须显式：
 
@@ -614,8 +626,8 @@ llama-config benchmark --model model.gguf \
 
 “常用配置”底部：
 
-- **导出 JSON**：导出全部预设。
-- **导入 JSON**：合并导入，同名覆盖。
+- **导出 JSON**：导出全部预设（不包含 API key）。
+- **导入 JSON**：合并导入，同名覆盖；旧文件中的 `api-key` 字段会被忽略。
 
 ### 预设文件位置
 
@@ -731,7 +743,7 @@ GUI 流程：
 python -m unittest discover -s tests -v
 ```
 
-当前覆盖 100+ 用例，包括 GGUF 解析与损坏回退、显存估算与置信区间、策略收敛、校验阻断、argv 构建、TOML 往返、进程状态机、资源释放、SSE 基准采集、SQLite 历史与校准、自动调参剪枝 / OOM / 回滚 / 稳定性复测、推荐解释、AI 审计脱敏与响应解析、llama-server 兼容性诊断与升级辅助，以及 CLI 七个命令的 `--json` 输出。
+当前覆盖 153 项用例，包括 GGUF 解析与损坏回退、显存估算与置信区间、策略收敛、校验阻断、argv 构建、TOML 往返、进程状态机、资源释放、SSE 基准采集、SQLite 历史与校准、自动调参剪枝 / OOM / 回滚 / 稳定性复测、推荐解释、AI 审计脱敏与响应解析、API key 脱敏（审计 / 导出 / 预设 / 历史 / 日志 / 预览）、基准报告 schema 兼容、llama-server 兼容性诊断与升级辅助，以及 CLI 八个命令的 `--json` 输出。
 
 ---
 
@@ -745,5 +757,5 @@ python -m unittest discover -s tests -v
 - AI 审计是**非确定性建议**：模型可能误判或幻觉，不能作为放行依据；默认仅 localhost，远程需显式 `--allow-remote-ai`。
 - AI 审计当前只在 CLI 提供，GUI 尚未集成。
 - 自动调参不承诺固定低延迟返回，按预算执行；候选硬上限为 50。
-- 仓库 CI 没有真实 GGUF 模型，历史性能验收需要在本地用目标模型和硬件运行基准。
+- GitHub Actions CI 只运行单元测试与估算回归，不包含真实 GGUF 模型；历史性能验收需要在本地用目标模型和硬件运行基准。
 - 工具不修改模型权重，也不承诺比默认配置更快；收益来自显式化的配置选择与实测验证。

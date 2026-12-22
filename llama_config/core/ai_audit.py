@@ -54,7 +54,7 @@ def _redact(text: str, secrets: list[str]) -> str:
 
 
 def _sanitize_config(config: LaunchConfig) -> dict[str, Any]:
-    data = config.to_dict()
+    data = config.to_public_dict()
     for name in _SENSITIVE_CONFIG_FIELDS:
         data.pop(name, None)
     return data
@@ -97,7 +97,7 @@ def build_audit_context(
 ) -> dict[str, Any]:
     """构造脱敏审计输入：不发送模型路径、服务地址、alias。"""
 
-    secrets = [model.path, config.server_path, config.model_path]
+    secrets = [model.path, config.server_path, config.model_path, config.api_key]
     estimate_payload = estimate.to_dict()
     estimate_payload["notes"] = [
         _redact(str(note), secrets) for note in estimate.notes
@@ -312,6 +312,12 @@ class OpenAICompatAuditAdapter:
         )
         try:
             with urllib.request.urlopen(request, timeout=self.timeout) as response:
+                final_url = response.geturl()
+                if not self.allow_remote and not is_local_endpoint(final_url):
+                    result.status = "error"
+                    result.error = "AI 端点重定向到了非 localhost 地址，已中止"
+                    result.elapsed_s = time.monotonic() - started
+                    return result
                 body = response.read().decode("utf-8", errors="replace")
         except urllib.error.HTTPError as exc:
             detail = ""

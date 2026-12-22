@@ -172,6 +172,12 @@ class LaunchConfig:
     def to_dict(self) -> dict[str, Any]:
         return dataclasses.asdict(self)
 
+    def to_public_dict(self) -> dict[str, Any]:
+        """可持久化 / 可导出的配置：移除 API key 等敏感字段。"""
+        data = self.to_dict()
+        data.pop("api_key", None)
+        return data
+
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "LaunchConfig":
         return cls(**{k: v for k, v in data.items() if k in cls.__dataclass_fields__})
@@ -393,6 +399,8 @@ class BenchmarkResult:
     cold_start: bool = True
     prompts: list[str] = field(default_factory=list)
     max_tokens: int = 0
+    llama_version: str = ""
+    hardware: dict[str, Any] = field(default_factory=dict)
     metrics: BenchmarkMetrics = field(default_factory=BenchmarkMetrics)
     samples: list[BenchmarkMetrics] = field(default_factory=list)
 

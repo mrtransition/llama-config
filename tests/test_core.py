@@ -327,6 +327,12 @@ class CommandTests(unittest.TestCase):
         self.assertIn("my models", preview)
         self.assertTrue("'C:/my models/a.gguf'" in preview or '"C:/my models/a.gguf"' in preview)
 
+    def test_preview_masks_api_key(self):
+        preview = CommandBuilder().preview(base_config(api_key="super-secret"))
+        self.assertIn("--api-key", preview)
+        self.assertIn("redacted", preview)
+        self.assertNotIn("super-secret", preview)
+
     def test_supported_flags_filter(self):
         cfg = base_config()
         argv = CommandBuilder().build_argv(cfg, supported_flags={"-m", "--ctx-size"})
@@ -590,8 +596,11 @@ class PresetTests(unittest.TestCase):
                 lora_scaled="c.gguf:0.5", mmproj="mm.gguf",
             )
             store.upsert("model-x", "expanded", cfg)
+            saved_text = (Path(tmp) / "presets.toml").read_text(encoding="utf-8")
             reloaded = PresetStore(Path(tmp) / "presets.toml")
             loaded = reloaded.load()[0].config
+        self.assertNotIn("k1,k2", saved_text)
+        self.assertNotIn("api-key", saved_text)
         self.assertEqual(loaded.flash_attn_mode, "auto")
         self.assertEqual(loaded.threads_batch, 4)
         self.assertEqual(loaded.cpu_mask, "ff")
@@ -608,7 +617,7 @@ class PresetTests(unittest.TestCase):
         self.assertFalse(loaded.kv_offload)
         self.assertEqual(loaded.cache_ram, 4096)
         self.assertEqual(loaded.kv_unified, "on")
-        self.assertEqual(loaded.api_key, "k1,k2")
+        self.assertEqual(loaded.api_key, "")
         self.assertEqual(loaded.threads_http, 2)
         self.assertFalse(loaded.cont_batching)
         self.assertEqual(loaded.spec_type, "draft-simple")

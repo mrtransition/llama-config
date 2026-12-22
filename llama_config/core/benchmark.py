@@ -176,6 +176,7 @@ class BenchmarkHarness:
                 "batch": config.batch_size,
                 "ubatch": config.ubatch_size,
                 "sampling": config.sampling,
+                "config": config.to_public_dict(),
             },
             model_sha256=model.sha256,
             cold_start=cold_start,
@@ -243,6 +244,8 @@ def aggregate_results(results: list[BenchmarkResult], label: str = "mine") -> Be
         cold_start=base.cold_start,
         prompts=list(base.prompts),
         max_tokens=base.max_tokens,
+        llama_version=base.llama_version,
+        hardware=dict(base.hardware),
         samples=samples,
     )
     ttft = [s.ttft_ms for s in samples if s.ttft_ms > 0]
@@ -272,13 +275,28 @@ def aggregate_results(results: list[BenchmarkResult], label: str = "mine") -> Be
     return merged
 
 
+REPORT_SCHEMA_VERSION = 2
+_METRIC_FIELDS = set(BenchmarkMetrics.__dataclass_fields__)
+
+
+def _metrics_from_dict(data: Any) -> BenchmarkMetrics:
+    if not isinstance(data, dict):
+        return BenchmarkMetrics()
+    return BenchmarkMetrics(**{
+        key: value for key, value in data.items() if key in _METRIC_FIELDS
+    })
+
+
 def result_to_dict(result: BenchmarkResult) -> dict[str, Any]:
     return {
+        "schema_version": REPORT_SCHEMA_VERSION,
         "config_summary": result.config_summary,
         "model_sha256": result.model_sha256,
         "cold_start": result.cold_start,
         "prompts": result.prompts,
         "max_tokens": result.max_tokens,
+        "llama_version": result.llama_version,
+        "hardware": result.hardware,
         "metrics": result.metrics.__dict__,
         "samples": [s.__dict__ for s in result.samples],
     }
@@ -293,12 +311,19 @@ def save_result(result: BenchmarkResult, path: str) -> None:
 def load_result(path: str) -> BenchmarkResult:
     with open(path, "r", encoding="utf-8") as fh:
         data = json.load(fh)
+    hardware = data.get("hardware", {})
+    samples = data.get("samples", [])
     return BenchmarkResult(
         config_summary=data.get("config_summary", {}),
         model_sha256=data.get("model_sha256", ""),
         cold_start=data.get("cold_start", True),
         prompts=data.get("prompts", []),
         max_tokens=data.get("max_tokens", 0),
-        metrics=BenchmarkMetrics(**data.get("metrics", {})),
-        samples=[BenchmarkMetrics(**s) for s in data.get("samples", [])],
+        llama_version=data.get("llama_version", ""),
+        hardware=hardware if isinstance(hardware, dict) else {},
+        metrics=_metrics_from_dict(data.get("metrics", {})),
+        samples=[
+            _metrics_from_dict(sample)
+            for sample in (samples if isinstance(samples, list) else [])
+        ],
     )

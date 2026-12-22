@@ -504,8 +504,11 @@ def cmd_benchmark(args: argparse.Namespace) -> int:
         "batch": config.batch_size,
         "ubatch": config.ubatch_size,
         "sampling": config.sampling,
+        "config": config.to_public_dict(),
     }
     llama_version = detect_llama_version(config.server_path) if not args.url else ""
+    merged.llama_version = llama_version
+    merged.hardware = hw.__dict__
     if not merged.metrics.error:
         db.record(
             model=model,
@@ -716,7 +719,7 @@ def cmd_audit(args: argparse.Namespace) -> int:
             {
                 "model": model.to_dict(),
                 "hardware": hw.__dict__,
-                "config": config.to_dict(),
+                "config": config.to_public_dict(),
                 "estimate": estimate.to_dict(),
                 "validation": [
                     {"level": item.level.value, "code": item.code, "message": item.message}
@@ -781,14 +784,20 @@ def cmd_export(args: argparse.Namespace) -> int:
     config = build_config(args, model)
     flags, values = _server_flags(config.server_path)
     if args.format == "json":
-        text = export_json(config)
+        text = export_json(config, include_secrets=args.include_secrets)
     elif args.format == "shell":
         text = export_shell_script(
-            config, supported_flags=flags, value_flags=values
+            config,
+            supported_flags=flags,
+            value_flags=values,
+            include_secrets=args.include_secrets,
         )
     else:
         text = export_llama_server(
-            config, supported_flags=flags, value_flags=values
+            config,
+            supported_flags=flags,
+            value_flags=values,
+            include_secrets=args.include_secrets,
         )
 
     if args.out:
@@ -985,6 +994,11 @@ def build_parser() -> argparse.ArgumentParser:
     _add_model_args(export)
     export.add_argument(
         "--format", choices=("llama-server", "shell", "json"), default="llama-server"
+    )
+    export.add_argument(
+        "--include-secrets",
+        action="store_true",
+        help="在导出结果中包含 API key（默认脱敏）",
     )
     export.add_argument("--out", help="写入文件而不是 stdout")
     export.set_defaults(func=cmd_export)

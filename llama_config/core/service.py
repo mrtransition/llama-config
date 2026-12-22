@@ -21,6 +21,7 @@ from .estimator import VramEstimator
 from .gguf import read_gguf
 from .guard import ResourceGuard
 from .hardware import HardwareDetector
+from .version import detect_llama_version
 from .help_parser import HelpParser
 from .history import ModelHistory
 from .naming import suggest_alias
@@ -208,5 +209,7 @@ class AppService:
             startup_seconds=startup_seconds,
             progress=progress,
         )
+        result.llama_version = detect_llama_version(self.config.server_path)
+        result.hardware = self.hardware.__dict__
         self.last_benchmark = result
         return result

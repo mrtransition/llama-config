@@ -238,7 +238,7 @@ class HistoryDB:
             model.sha256,
             llama_version,
             objective,
-            json.dumps(config.to_dict(), ensure_ascii=False),
+            json.dumps(config.to_public_dict(), ensure_ascii=False),
             int(config.ctx_size),
             int(config.ngl),
             config.cache_type_k,
