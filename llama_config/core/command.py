@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import os
 import shlex
+import subprocess
 
 from .config import LaunchConfig
 
@@ -32,11 +34,33 @@ def mask_argv(argv: list[str]) -> list[str]:
     return masked
 
 
-def mask_command(argv: list[str]) -> str:
-    masked = mask_argv(argv)
+def _quote_powershell(arg: str) -> str:
+    return "'" + arg.replace("'", "''") + "'"
+
+
+def format_argv(argv: list[str], *, style: str = "auto") -> str:
+    """把 argv 格式化为可直接粘贴执行的命令。
+
+    style: auto / posix / cmd / powershell。auto 在 Windows 使用 cmd 兼容格式，
+    其余平台使用 POSIX 格式。
+    """
+    if not argv:
+        return ""
+    if style == "auto":
+        style = "cmd" if os.name == "nt" else "posix"
+    if style == "cmd":
+        return subprocess.list2cmdline(argv)
+    if style == "powershell":
+        return "& " + " ".join(_quote_powershell(arg) for arg in argv)
+    if style != "posix":
+        raise ValueError(f"unsupported command style: {style}")
     if hasattr(shlex, "join"):
-        return shlex.join(masked)
-    return " ".join(shlex.quote(arg) for arg in masked)
+        return shlex.join(argv)
+    return " ".join(shlex.quote(arg) for arg in argv)
+
+
+def mask_command(argv: list[str], *, style: str = "auto") -> str:
+    return format_argv(mask_argv(argv), style=style)
 
 
 class CommandBuilder:
@@ -199,8 +223,8 @@ class CommandBuilder:
             add("--mmproj", config.mmproj.strip())
         return argv
 
-    def preview(self, config: LaunchConfig, **kwargs) -> str:
+    def preview(self, config: LaunchConfig, *, style: str = "auto", **kwargs) -> str:
         """用于 UI 展示；与 `Popen` 共享 build_argv 的结果。"""
 
         argv = self.build_argv(config, **kwargs)
-        return mask_command(argv)
+        return mask_command(argv, style=style)

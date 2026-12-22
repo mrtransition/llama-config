@@ -184,6 +184,23 @@ class CliTests(unittest.TestCase):
         inner = json.loads(json.loads(json_out)["output"])
         self.assertEqual(inner["format"], "llama-server")
 
+    def test_export_powershell_and_cmd_formats(self):
+        with cli_environment():
+            _, ps_out, _ = run_cli([
+                "export", "--model", str(self.model_path),
+                "--format", "powershell", "--json",
+            ])
+            _, cmd_out, _ = run_cli([
+                "export", "--model", str(self.model_path),
+                "--format", "cmd", "--json",
+            ])
+        powershell = json.loads(ps_out)["output"]
+        cmd_script = json.loads(cmd_out)["output"]
+        self.assertIn("llama-server", powershell)
+        self.assertTrue(powershell.startswith("# llama-server launcher (PowerShell)"))
+        self.assertTrue(cmd_script.startswith("@echo off"))
+        self.assertIn("llama-server", cmd_script)
+
     def test_history_list_empty(self):
         with cli_environment():
             code, out, _ = run_cli([

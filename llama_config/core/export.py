@@ -7,13 +7,12 @@
 from __future__ import annotations
 
 import json
-import shlex
 from typing import Any
 
-from .command import CommandBuilder
+from .command import CommandBuilder, format_argv
 from .config import LaunchConfig
 
-EXPORT_FORMATS = ("llama-server", "shell", "json")
+EXPORT_FORMATS = ("llama-server", "shell", "powershell", "cmd", "json")
 REDACTED_API_KEY = "<redacted>"
 
 
@@ -25,6 +24,22 @@ def _export_config(config: LaunchConfig, include_secrets: bool) -> LaunchConfig:
     return safe
 
 
+def _export_argv(
+    config: LaunchConfig,
+    *,
+    supported_flags: set[str] | None = None,
+    value_flags: set[str] | None = None,
+    builder: CommandBuilder | None = None,
+    include_secrets: bool = False,
+) -> list[str]:
+    builder = builder or CommandBuilder()
+    return builder.build_argv(
+        _export_config(config, include_secrets),
+        supported_flags=supported_flags,
+        value_flags=value_flags,
+    )
+
+
 def export_llama_server(
     config: LaunchConfig,
     *,
@@ -32,14 +47,16 @@ def export_llama_server(
     value_flags: set[str] | None = None,
     builder: CommandBuilder | None = None,
     include_secrets: bool = False,
+    style: str = "auto",
 ) -> str:
-    builder = builder or CommandBuilder()
-    argv = builder.build_argv(
-        _export_config(config, include_secrets),
+    argv = _export_argv(
+        config,
         supported_flags=supported_flags,
         value_flags=value_flags,
+        builder=builder,
+        include_secrets=include_secrets,
     )
-    return shlex.join(argv)
+    return format_argv(argv, style=style)
 
 
 def export_shell_script(
@@ -56,8 +73,51 @@ def export_shell_script(
         value_flags=value_flags,
         builder=builder,
         include_secrets=include_secrets,
+        style="posix",
     )
     return f"#!/usr/bin/env sh\nset -eu\nexec {command}\n"
+
+
+def export_powershell_script(
+    config: LaunchConfig,
+    *,
+    supported_flags: set[str] | None = None,
+    value_flags: set[str] | None = None,
+    builder: CommandBuilder | None = None,
+    include_secrets: bool = False,
+) -> str:
+    command = export_llama_server(
+        config,
+        supported_flags=supported_flags,
+        value_flags=value_flags,
+        builder=builder,
+        include_secrets=include_secrets,
+        style="powershell",
+    )
+    return (
+        "# llama-server launcher (PowerShell)\n"
+        "$ErrorActionPreference = 'Stop'\n"
+        f"{command}\n"
+    )
+
+
+def export_cmd_script(
+    config: LaunchConfig,
+    *,
+    supported_flags: set[str] | None = None,
+    value_flags: set[str] | None = None,
+    builder: CommandBuilder | None = None,
+    include_secrets: bool = False,
+) -> str:
+    command = export_llama_server(
+        config,
+        supported_flags=supported_flags,
+        value_flags=value_flags,
+        builder=builder,
+        include_secrets=include_secrets,
+        style="cmd",
+    ).replace("%", "%%")
+    return f"@echo off\r\n{command}\r\n"
 
 
 def export_json(config: LaunchConfig, *, include_secrets: bool = False) -> str:

@@ -1,8 +1,14 @@
-# llama-config v0.8 实操指南
+# llama-config v0.9 实操指南
 
-> 文件名沿用 v0.2，便于已有链接继续访问；内容已更新到 v0.8。
+> 文件名沿用 v0.2，便于已有链接继续访问；内容已更新到 v0.9。
 
 本文档面向第一次使用 `llama-config` 的用户，按“安装 → 估算 → 调参 → 基准 → 审计 → 导出”的顺序给出可照做的步骤，并解释每一步在验证什么。
+
+v0.9 的主要变化：
+
+- 进程管理并发加固：状态与日志锁保护、监控线程 generation 校验、临界区拒绝重复启动 / 停止、日志名冲突避让、超时强制 `kill`。
+- 新增 `powershell` 与 `cmd` 导出格式；Windows 下命令预览 / 复制使用 cmd 兼容格式，POSIX 平台保持 `shlex`。
+- 验证扩展到 165 项测试；Windows GUI / CLI 单文件 exe 重新打包。
 
 v0.8 的主要变化：
 
@@ -212,12 +218,14 @@ llama-config audit --model model.gguf --from-history --current-hardware \
 llama-config export --model model.gguf --format llama-server
 llama-config export --model model.gguf --format shell --out run.sh
 llama-config export --model model.gguf --format json
+llama-config export --model model.gguf --format powershell --out run.ps1
+llama-config export --model model.gguf --format cmd --out run.cmd
 
 # 确需把真实 API key 写入可运行脚本时显式开启
 llama-config export --model model.gguf --format shell --include-secrets --out run.sh
 ```
 
-预览、实际启动和导出共用同一套 argv 构建逻辑，不会出现三套参数拼接。导出默认对 `--api-key` 使用 `<redacted>` 占位符，避免把密钥意外提交到仓库或发给他人；只有显式加 `--include-secrets` 才会输出真实值。
+预览、实际启动和导出共用同一套 argv 构建逻辑，不会出现三套参数拼接。Windows 下 `llama-server` 格式的预览 / 复制使用 cmd 兼容引号，可直接在 PowerShell / cmd 中运行；POSIX 平台使用 `shlex` 格式。导出默认对 `--api-key` 使用 `<redacted>` 占位符，避免把密钥意外提交到仓库或发给他人；只有显式加 `--include-secrets` 才会输出真实值。
 
 ---
 
@@ -743,7 +751,7 @@ GUI 流程：
 python -m unittest discover -s tests -v
 ```
 
-当前覆盖 153 项用例，包括 GGUF 解析与损坏回退、显存估算与置信区间、策略收敛、校验阻断、argv 构建、TOML 往返、进程状态机、资源释放、SSE 基准采集、SQLite 历史与校准、自动调参剪枝 / OOM / 回滚 / 稳定性复测、推荐解释、AI 审计脱敏与响应解析、API key 脱敏（审计 / 导出 / 预设 / 历史 / 日志 / 预览）、基准报告 schema 兼容、llama-server 兼容性诊断与升级辅助，以及 CLI 八个命令的 `--json` 输出。
+当前覆盖 165 项用例，包括 GGUF 解析与损坏回退、显存估算与置信区间、策略收敛、校验阻断、argv 构建与跨平台导出格式、TOML 往返、进程状态机与并发启停 / 强制终止、资源释放、SSE 基准采集、SQLite 历史与校准、自动调参剪枝 / OOM / 回滚 / 稳定性复测、推荐解释、AI 审计脱敏与响应解析、API key 脱敏（审计 / 导出 / 预设 / 历史 / 日志 / 预览）、基准报告 schema 兼容、llama-server 兼容性诊断与升级辅助，以及 CLI 八个命令的 `--json` 输出。
 
 ---
 

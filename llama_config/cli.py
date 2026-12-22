@@ -33,7 +33,13 @@ from .core.config import (
 )
 from .core.db import HistoryDB, hardware_key, model_key
 from .core.estimator import VramEstimator, KV_FACTORS
-from .core.export import export_json, export_llama_server, export_shell_script
+from .core.export import (
+    export_cmd_script,
+    export_json,
+    export_llama_server,
+    export_powershell_script,
+    export_shell_script,
+)
 from .core.gguf import read_gguf
 from .core.guard import port_in_use
 from .core.hardware import HardwareDetector
@@ -792,6 +798,20 @@ def cmd_export(args: argparse.Namespace) -> int:
             value_flags=values,
             include_secrets=args.include_secrets,
         )
+    elif args.format == "powershell":
+        text = export_powershell_script(
+            config,
+            supported_flags=flags,
+            value_flags=values,
+            include_secrets=args.include_secrets,
+        )
+    elif args.format == "cmd":
+        text = export_cmd_script(
+            config,
+            supported_flags=flags,
+            value_flags=values,
+            include_secrets=args.include_secrets,
+        )
     else:
         text = export_llama_server(
             config,
@@ -993,7 +1013,9 @@ def build_parser() -> argparse.ArgumentParser:
     export = sub.add_parser("export", help="导出 llama-server 启动参数")
     _add_model_args(export)
     export.add_argument(
-        "--format", choices=("llama-server", "shell", "json"), default="llama-server"
+        "--format",
+        choices=("llama-server", "shell", "powershell", "cmd", "json"),
+        default="llama-server",
     )
     export.add_argument(
         "--include-secrets",

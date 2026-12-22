@@ -1,4 +1,4 @@
-"""主窗口：llama-config v0.8 的可视化配置界面。"""
+"""主窗口：llama-config v0.9 的可视化配置界面。"""
 
 from __future__ import annotations
 
@@ -369,7 +369,7 @@ class MainWindow:
 
         self._create_vars()
         setup_theme(root, self._theme_name)
-        root.title("llama-config v0.8 · 省内存 / 高效配置")
+        root.title("llama-config v0.9 · 省内存 / 高效配置")
         root.geometry("1500x960")
         root.minsize(1180, 720)
         root.protocol("WM_DELETE_WINDOW", self._on_close)
@@ -530,7 +530,7 @@ class MainWindow:
         label(brand, "llama-config", size=13, bold=True, bg="sidebar").pack(
             side="left", padx=(8, 0)
         )
-        label(brand, "v0.8 · 省内存 / 高效配置", size=8, color="muted", bg="sidebar").pack(
+        label(brand, "v0.9 · 省内存 / 高效配置", size=8, color="muted", bg="sidebar").pack(
             side="left", padx=(8, 0), pady=(3, 0)
         )
 

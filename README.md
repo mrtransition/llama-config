@@ -1,9 +1,15 @@
-# llama-config v0.8
+# llama-config v0.9
 
 `llama-config` 是专注 llama.cpp / llama-server 的显存与性能优化闭环工具：
 **估算 → 调参 → 基准 → 历史 → 导出**。
 
 不做大而全，只回答一个问题：**在给定 llama.cpp 模型和硬件上，哪组启动参数更省显存或更快，并且被基准验证过？**
+
+## v0.9 更新
+
+- **进程管理并发加固**：`ProcessManager` 的状态、进程引用与日志句柄由锁保护；监控线程带 generation 校验，快速启停时旧监控线程不会覆盖新进程状态；启动 / 停止临界区拒绝重复操作，日志文件名自动避让冲突，`terminate` 超时强制 `kill` 有回归覆盖。
+- **跨平台命令导出**：新增 `powershell` 与 `cmd` 导出格式；Windows 下命令预览 / 复制使用 cmd 兼容引号，POSIX 平台继续使用 `shlex`；shell 脚本固定为 POSIX，`.cmd` 脚本处理 `%` 转义。
+- **验证**：165 项测试通过；Windows GUI / CLI 单文件 exe 已重新打包。
 
 ## v0.8 更新
 
@@ -24,7 +30,7 @@
 - **模型兼容性诊断与升级**：启动失败时识别 `unknown model architecture`、`unsupported GGUF version` 等日志，提示当前版本与升级命令；GUI 可确认后调用 WinGet 升级，CLI 提供 `upgrade --check / --yes`。
 - **完整参数配置表**：按 llama.cpp 官方参数文档补齐模型加载、MoE / RoPE、采样与生成、KV / 缓存、服务与扩展参数；每个参数带悬停说明，点击 `?` 可打开完整参数文档并定位到对应参数。
 - **推荐解释**：显存账本、瓶颈、参数取舍、置信度、质量与 OOM 风险。
-- **配置导出**：llama-server 启动参数、shell 脚本、JSON；默认对 API key 脱敏，`--include-secrets` 可显式包含。
+- **配置导出**：llama-server 启动参数、shell / PowerShell / cmd 脚本、JSON；默认对 API key 脱敏，`--include-secrets` 可显式包含。
 - **Tkinter 薄展示层**：与 core 解耦的暗色图形界面；指标名支持悬停解释，顶栏提供完整指标词典、参数文档与硬件检测入口。
 - **两套界面布局**：顶栏「主题」下拉可在 **现代**（侧栏 + `配置 / 估算 / 校验 / 运行` 分页）与 **经典**（单页双栏）之间切换；切换保留当前配置与页面，选择记录在 `~/.llama-config/ui.json`。
 - **实时日志与文档窗口**：运行日志窗口打开后每 600ms 自动拉取最新输出，位于底部时自动跟随、上翻时保持位置；参数文档、指标说明与日志均带纵向滚动条并支持鼠标滚轮。
@@ -99,6 +105,8 @@ llama-config audit --model model.gguf --from-history --ai \
 llama-config export --model model.gguf --format llama-server
 llama-config export --model model.gguf --format shell --out run.sh
 llama-config export --model model.gguf --format json
+llama-config export --model model.gguf --format powershell --out run.ps1
+llama-config export --model model.gguf --format cmd --out run.cmd
 llama-config export --model model.gguf --format shell --include-secrets --out run.sh
 
 # 8. 检查/升级 llama-server（Windows / WinGet）
@@ -176,7 +184,7 @@ tests/               core / CLI 单元测试
 ## 文档
 
 - [开发计划](docs/开发计划.md)：v0.1 范围、阶段与验收指标。
-- [实操指南 v0.8](docs/llama-config%20实操指南%20v0.2.md)：安装、CLI 闭环、AI 参数审计、模型兼容性诊断与升级、完整参数配置、调参、基准与故障排查（文件名沿用 v0.2）。
+- [实操指南 v0.9](docs/llama-config%20实操指南%20v0.2.md)：安装、CLI 闭环、AI 参数审计、模型兼容性诊断与升级、完整参数配置、调参、基准与故障排查（文件名沿用 v0.2）。
 - [llama-server 参数](docs/llama-server%20参数.md)：GUI 参数表与完整参数文档的参考来源。
 - [方案 v0.2](docs/llama-config%20方案%20v0.2.md)：目标、指标与模块设计。
 - [交互原型](docs/原型.html)：界面参考。
@@ -188,13 +196,14 @@ pip install -e ".[dev]"
 python -m pytest -q
 ```
 
-覆盖 GGUF 解析、显存估算与置信区间、策略收敛、校验阻断、命令行构建、TOML 预设、进程状态机、基准与 SSE 解析、SQLite 历史与校准、自动调参剪枝 / OOM / 回滚 / 稳定性复测、推荐解释、AI 审计与导出 / 预设 / 历史 / 日志的密钥脱敏、基准报告 schema 兼容、llama-server 兼容性诊断与升级辅助、CLI 八个命令与 `--json`；当前 153 项通过。
+覆盖 GGUF 解析、显存估算与置信区间、策略收敛、校验阻断、命令行构建与跨平台引号 / PowerShell / cmd 导出、TOML 预设、进程状态机与并发启停 / 强制终止、基准与 SSE 解析、SQLite 历史与校准、自动调参剪枝 / OOM / 回滚 / 稳定性复测、推荐解释、AI 审计与导出 / 预设 / 历史 / 日志的密钥脱敏、基准报告 schema 兼容、llama-server 兼容性诊断与升级辅助、CLI 八个命令与 `--json`；当前 165 项通过。
 
 ## 设计约束
 
 - 质量护栏：q8_0 KV 默认启用；`q4_0` 默认不启用，启用时红色警示。
 - 估算值标注为“建议值”，真实峰值以 `BenchmarkHarness` 实测为准；历史样本会反哺校准系数。
-- 预览命令、实际 `Popen` 与导出共用 `CommandBuilder.build_argv`，不存在多套拼接逻辑。
+- 预览命令、实际 `Popen` 与导出共用 `CommandBuilder.build_argv`，不存在多套拼接逻辑；展示格式按平台或导出目标选择，Windows 可直接复制运行。
+- 进程状态与 generation 由锁保护，过期监控线程不会修改新进程状态；停止超时会升级为强制 `kill`。
 - 自动调参每次试验使用独立子进程，失败或结束后停止进程回滚。
 - AI 审计只做建议：确定性 `Validator` 仍是唯一阻断器；AI 输入脱敏，默认仅 localhost，远程需显式开关。
 - API key 按敏感字段处理：默认不落盘、不外发、不进日志与预览；只有 `export --include-secrets` 显式要求时才出现在导出结果中。
