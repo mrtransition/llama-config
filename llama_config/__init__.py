@@ -1,6 +1,6 @@
 """llama-config：可视化配置 llama.cpp，显式化省内存杠杆。"""
 
-__version__ = "0.9.0"
+__version__ = "1.0.0"
 
 from .core.ai_audit import (  # noqa: F401
     AIAuditResult,
@@ -33,10 +33,34 @@ from .core.optimizer import (  # noqa: F401
     SearchSpace,
     Trial,
 )
+from .core.plugins import (  # noqa: F401
+    MetricContext,
+    ModelCandidate,
+    PluginError,
+    PluginRegistry,
+    PromptSet,
+    load_registry,
+)
 from .core.policy import MemoryPolicyEngine  # noqa: F401
+from .core.quality import (  # noqa: F401
+    QualityReport,
+    QualityTask,
+    QualityTaskResult,
+    quality_guard,
+    run_quality,
+)
 from .core.recommendation import (  # noqa: F401
     RecommendationExplanation,
     RecommendationExplainer,
+)
+from .core.recipe import (  # noqa: F401
+    Recipe,
+    RecipeError,
+    apply_recipe,
+    build_recipe,
+    load_recipe,
+    save_recipe,
+    validate_recipe,
 )
 from .core.service import AppService, AppState  # noqa: F401
 from .core.upgrade import (  # noqa: F401
@@ -72,7 +96,17 @@ __all__ = [
     "OpenAICompatAuditAdapter",
     "OptimizationResult",
     "PolicyRecommendation",
+    "MetricContext",
+    "ModelCandidate",
+    "PluginError",
+    "PluginRegistry",
     "ProcessState",
+    "PromptSet",
+    "QualityReport",
+    "QualityTask",
+    "QualityTaskResult",
+    "Recipe",
+    "RecipeError",
     "RecommendationExplanation",
     "RecommendationExplainer",
     "ReleaseReport",
@@ -84,9 +118,17 @@ __all__ = [
     "UpgradeResult",
     "ValidationResult",
     "VramEstimator",
+    "apply_recipe",
     "build_audit_context",
+    "build_recipe",
     "detect_llama_version",
     "diagnose_unsupported_model",
+    "load_recipe",
+    "load_registry",
+    "quality_guard",
+    "run_quality",
+    "save_recipe",
     "server_upgrade_status",
     "upgrade_server",
+    "validate_recipe",
 ]

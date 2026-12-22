@@ -403,6 +403,7 @@ class BenchmarkResult:
     hardware: dict[str, Any] = field(default_factory=dict)
     metrics: BenchmarkMetrics = field(default_factory=BenchmarkMetrics)
     samples: list[BenchmarkMetrics] = field(default_factory=list)
+    plugin_metrics: dict[str, Any] = field(default_factory=dict)
 
     def median(self, field_name: str) -> float:
         values = [getattr(s, field_name) for s in self.samples]

@@ -1,4 +1,4 @@
-"""命令行闭环：estimate / recommend / benchmark / history / audit / export。
+"""命令行闭环：estimate / recommend / benchmark / quality / recipe / plugins / models / history / audit / export。
 
 所有子命令支持 `--json`，stdout 只输出结果，进度与提示写到 stderr，
 便于脚本化与后续 Tkinter 薄展示层复用同一套 core。
@@ -50,8 +50,27 @@ from .core.optimizer import (
     normalize_objective,
 )
 from .core.policy import MemoryPolicyEngine
+from .core.plugins import PluginError, load_registry
 from .core.process import ProcessManager
+from .core.quality import (
+    DEFAULT_MAX_DROP,
+    load_quality_report,
+    quality_guard,
+    quality_to_dict,
+    run_quality,
+    save_quality,
+)
 from .core.recommendation import RecommendationExplainer
+from .core.recipe import (
+    RecipeError,
+    apply_recipe,
+    build_recipe,
+    load_recipe,
+    recipe_from_dict,
+    recipe_to_dict,
+    save_recipe,
+    validate_recipe,
+)
 from .core.service import AppService
 from .core.upgrade import (
     UPGRADE_DOC,
@@ -420,8 +439,17 @@ def cmd_benchmark(args: argparse.Namespace) -> int:
     estimator = _estimator_for(db, model, hw)
     estimate = estimator.estimate(model, config, hw)
     flags, values = _server_flags(config.server_path)
+    registry = load_registry(
+        getattr(args, "plugin", None),
+        entry_points=not getattr(args, "no_entry_points", False),
+    )
+    if args.prompt:
+        prompts = args.prompt
+    else:
+        prompts = registry.prompt_set(getattr(args, "prompt_set", "default")).prompts
+    for metric_name in getattr(args, "metric", None) or []:
+        registry.metric_collector(metric_name)
     harness = BenchmarkHarness()
-    prompts = args.prompt or DEFAULT_PROMPTS
     repeat = max(1, args.repeat)
     warmup = max(0, args.warmup)
 
@@ -488,6 +516,9 @@ def cmd_benchmark(args: argparse.Namespace) -> int:
                 startup_seconds=startup_seconds,
                 progress=None,
                 timeout=args.request_timeout,
+                plugin_registry=registry,
+                metric_collectors=list(getattr(args, "metric", None) or []),
+                hardware=hw.__dict__,
             )
             if result.metrics.error:
                 merged = result
@@ -552,6 +583,8 @@ def cmd_benchmark(args: argparse.Namespace) -> int:
     print(f"  估算 {estimate.gpu_total_gb:.2f} GB · 已写入历史库 {db.path}")
     if llama_version:
         print(f"  llama.cpp 版本：{llama_version}")
+    for name, data in (merged.plugin_metrics or {}).items():
+        print(f"  插件指标 {name}：{json.dumps(data, ensure_ascii=False)}")
     if metrics.error:
         print(f"  错误：{metrics.error}")
     db.close()
@@ -897,6 +930,334 @@ def cmd_upgrade(args: argparse.Namespace) -> int:
 
 
 # ---------------------------------------------------------------------------
+# quality
+# ---------------------------------------------------------------------------
+def cmd_quality(args: argparse.Namespace) -> int:
+    hw = HardwareDetector().detect()
+    model = read_gguf(args.model)
+    config = build_config(args, model)
+    flags, values = _server_flags(config.server_path)
+
+    manager: ProcessManager | None = None
+    startup_seconds = 0.0
+    if not args.url:
+        if port_in_use(config.host, config.port):
+            _progress(f"端口 {config.port} 已被占用。")
+            return 2
+        argv = CommandBuilder().build_argv(
+            config, supported_flags=flags, value_flags=values
+        )
+        manager = ProcessManager()
+        started = time.monotonic()
+        ok = manager.start(
+            argv,
+            host=config.host,
+            port=config.port,
+            ready_timeout=args.startup_timeout,
+        )
+        if not ok:
+            _progress("llama-server 启动失败。" + " | ".join(
+                event.message for event in manager.drain_events()
+            ))
+            return 1
+        if not _wait_ready(manager, args.startup_timeout):
+            _progress("llama-server 在超时前未就绪。")
+            manager.stop(timeout=10)
+            return 1
+        startup_seconds = round(time.monotonic() - started, 2)
+        base_url = f"http://{config.host}:{config.port}"
+    else:
+        base_url = args.url
+
+    try:
+        report = run_quality(
+            base_url,
+            label=model.display_name,
+            max_tokens=args.max_tokens,
+            timeout=args.timeout,
+            progress=_progress,
+        )
+    finally:
+        if manager is not None:
+            manager.stop(timeout=10)
+
+    guard = None
+    if args.baseline:
+        baseline = load_quality_report(args.baseline)
+        guard = quality_guard(report, baseline, max_drop=args.max_drop)
+        report.guard = guard
+
+    if args.out:
+        save_quality(report, args.out)
+        _progress(f"质量报告已写入：{args.out}")
+
+    if args.json:
+        payload = quality_to_dict(report)
+        payload["model"] = model.to_dict()
+        payload["hardware"] = hw.__dict__
+        payload["startup_seconds"] = startup_seconds
+        _emit_json(payload)
+    else:
+        print(f"质量护栏：{model.display_name} · {report.task_set}")
+        print(
+            f"  正确 {report.correct}/{report.total} · "
+            f"准确率 {report.accuracy:.1%}"
+        )
+        for task in report.tasks:
+            if not task.correct:
+                print(
+                    f"  ✗ {task.category}/{task.task_id}: 期望 {task.expected} "
+                    f"实际 {task.answer or '?'}"
+                    + (f"（{task.error}）" if task.error else "")
+                )
+        if guard is not None:
+            print(f"  护栏：{guard['message']} → "
+                  + ("通过" if guard["passed"] else "未通过"))
+        if report.error:
+            print(f"  错误：{report.error}")
+
+    if report.error:
+        return 1
+    if guard is not None and not guard["passed"]:
+        return 3
+    return 0
+
+
+# ---------------------------------------------------------------------------
+# recipe
+# ---------------------------------------------------------------------------
+def cmd_recipe_create(args: argparse.Namespace) -> int:
+    hw = HardwareDetector().detect()
+    model = read_gguf(args.model)
+    config = build_config(args, model)
+    db = _open_db(args)
+    estimator = _estimator_for(db, model, hw)
+    estimate = estimator.estimate(model, config, hw)
+    benchmark = None
+    if args.benchmark:
+        from .core.benchmark import load_result
+        benchmark = load_result(args.benchmark)
+    quality = load_quality_report(args.quality) if args.quality else None
+    recipe = build_recipe(
+        config,
+        model=model,
+        hardware=hw,
+        estimate=estimate,
+        benchmark=benchmark,
+        quality=quality,
+        name=args.name or model.display_name,
+        description=args.description or "",
+        include_secrets=args.include_secrets,
+        generator_version=__version__,
+    )
+    save_recipe(recipe, args.out)
+    db.close()
+    payload = recipe_to_dict(recipe)
+    payload["saved_to"] = str(Path(args.out))
+    if args.json:
+        _emit_json(payload)
+    else:
+        print(f"配方已保存：{Path(args.out).resolve()}")
+        print(f"  名称：{recipe.name}")
+        print(
+            f"  模型：{recipe.model.get('display_name')} "
+            f"[{recipe.model.get('arch') or '?'} / {recipe.model.get('quant') or '?'}]"
+        )
+        print(
+            f"  配置：ctx {config.ctx_size} · -ngl {config.ngl} · "
+            f"{config.cache_type_k} KV · np={config.parallel}"
+        )
+        if benchmark is not None:
+            print(
+                f"  基准：TTFT {benchmark.metrics.ttft_ms:.0f} ms · "
+                f"{benchmark.metrics.tokens_per_second:.2f} tok/s"
+            )
+        if quality is not None:
+            print(f"  质量：{quality.correct}/{quality.total} ({quality.accuracy:.1%})")
+    return 0
+
+
+def cmd_recipe_show(args: argparse.Namespace) -> int:
+    recipe = load_recipe(args.path)
+    issues = validate_recipe(recipe)
+    if args.json:
+        payload = recipe_to_dict(recipe)
+        payload["issues"] = issues
+        _emit_json(payload)
+        return 0
+    print(f"配方：{recipe.name or recipe.model.get('display_name') or '(未命名)'}")
+    if recipe.description:
+        print(f"  说明：{recipe.description}")
+    print(f"  创建时间：{recipe.created_at or '未知'}")
+    model = recipe.model
+    print(
+        f"  模型：{model.get('display_name') or '(未命名)'} "
+        f"[{model.get('arch') or '?'} / {model.get('quant') or '?'}] "
+        f"sha256={model.get('sha256') or '未记录'}"
+    )
+    cfg = recipe.config
+    print(
+        f"  配置：ctx {cfg.get('ctx_size')} · -ngl {cfg.get('ngl')} · "
+        f"{cfg.get('cache_type_k')} KV · np={cfg.get('parallel')} · "
+        f"flash-attn={'on' if cfg.get('flash_attn') else 'off'}"
+    )
+    estimate = recipe.estimate
+    if estimate:
+        print(
+            f"  估算：{estimate.get('gpu_total_gb', 0):.2f} GB · "
+            f"{estimate.get('status', '?')}"
+        )
+    benchmark = recipe.benchmark
+    metrics = benchmark.get("metrics") if isinstance(benchmark, dict) else None
+    if isinstance(metrics, dict):
+        print(
+            f"  基准：TTFT {metrics.get('ttft_ms', 0):.0f} ms · "
+            f"{metrics.get('tokens_per_second', 0):.2f} tok/s · "
+            f"显存峰值 {metrics.get('gpu_peak_gb', 0):.2f} GB"
+        )
+    quality = recipe.quality
+    if isinstance(quality, dict) and quality:
+        print(
+            f"  质量：{quality.get('correct', 0)}/{quality.get('total', 0)} "
+            f"({float(quality.get('accuracy', 0)):.1%})"
+        )
+        guard = quality.get("guard")
+        if isinstance(guard, dict) and guard.get("message"):
+            print(f"  护栏：{guard['message']}")
+    if issues:
+        print("  校验问题：")
+        for issue in issues:
+            print(f"    - {issue}")
+    return 0
+
+
+def cmd_recipe_validate(args: argparse.Namespace) -> int:
+    data = json.loads(Path(args.path).read_text(encoding="utf-8"))
+    issues = validate_recipe(recipe_from_dict(data))
+    if args.json:
+        _emit_json({"valid": not issues, "issues": issues, "path": str(args.path)})
+    else:
+        if issues:
+            print("配方校验失败：")
+            for issue in issues:
+                print(f"  - {issue}")
+        else:
+            print("配方校验通过。")
+    return 0 if not issues else 1
+
+
+def cmd_recipe_apply(args: argparse.Namespace) -> int:
+    recipe = load_recipe(args.path)
+    model = None
+    alias = None
+    if args.model:
+        model = read_gguf(args.model)
+        if not recipe.config.get("alias"):
+            from .core.naming import suggest_alias
+
+            alias = suggest_alias(args.model, model.display_name)
+    config = apply_recipe(
+        recipe,
+        model_path=args.model,
+        model_name=model.display_name if model else None,
+        server_path=args.server,
+        host=args.host,
+        port=args.port,
+        alias=alias,
+    )
+    data = config.to_dict() if args.include_secrets else config.to_public_dict()
+    payload: dict[str, Any] = {
+        "schema_version": 2,
+        "format": "llama-server",
+        "config": data,
+    }
+    if args.out:
+        target = Path(args.out)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(
+            json.dumps(payload, ensure_ascii=False, indent=2) + "\n",
+            encoding="utf-8",
+        )
+        payload["saved_to"] = str(target)
+        _progress(f"配置已写入：{args.out}")
+    if args.json:
+        _emit_json(payload)
+    else:
+        flags, values = _server_flags(config.server_path)
+        print(export_llama_server(
+            config,
+            supported_flags=flags,
+            value_flags=values,
+            include_secrets=args.include_secrets,
+        ))
+    return 0
+
+
+# ---------------------------------------------------------------------------
+# plugins / models
+# ---------------------------------------------------------------------------
+def cmd_plugins(args: argparse.Namespace) -> int:
+    registry = load_registry(
+        args.plugin,
+        entry_points=not args.no_entry_points,
+    )
+    info = registry.describe()
+    if args.json:
+        _emit_json(info)
+    else:
+        print("已加载插件：" + (", ".join(info["loaded_plugins"]) or "(无)"))
+        print("Prompt 集：")
+        for item in info["prompt_sets"]:
+            print(
+                f"  - {item['name']} ({item['prompt_count']} 条, "
+                f"{item['source']}): {item['description']}"
+            )
+        print("指标采集器：")
+        for item in info["metric_collectors"]:
+            print(f"  - {item['name']}: {item['description']}")
+        if not info["metric_collectors"]:
+            print("  (无)")
+        print("模型来源：")
+        for item in info["model_sources"]:
+            print(f"  - {item['name']}: {item['description']}")
+    for error in info.get("errors", []):
+        _progress(f"插件警告：{error}")
+    return 0
+
+
+def cmd_models(args: argparse.Namespace) -> int:
+    registry = load_registry(
+        args.plugin,
+        entry_points=not args.no_entry_points,
+    )
+    source = registry.model_source(args.source)
+    if args.model_dir and hasattr(source, "directories"):
+        source.directories = list(args.model_dir)
+    raw_candidates = source.search(query=args.query, limit=max(1, args.limit))
+    candidates: list[dict[str, Any]] = []
+    for item in raw_candidates or []:
+        if hasattr(item, "to_dict"):
+            candidates.append(item.to_dict())
+        elif isinstance(item, dict):
+            candidates.append(dict(item))
+    if args.json:
+        _emit_json({
+            "source": args.source,
+            "query": args.query,
+            "models": candidates,
+        })
+    else:
+        print(f"模型来源：{args.source} · 共 {len(candidates)} 个")
+        for item in candidates:
+            location = item.get("path") or item.get("url") or ""
+            print(
+                f"  - {item.get('name') or item.get('id')} "
+                f"[{item.get('id')}] {location}"
+            )
+    return 0
+
+
+# ---------------------------------------------------------------------------
 # parser
 # ---------------------------------------------------------------------------
 def _add_model_args(parser: argparse.ArgumentParser) -> None:
@@ -950,6 +1311,10 @@ def build_parser() -> argparse.ArgumentParser:
     benchmark.add_argument("--prompt", action="append", help="自定义提示词，可重复")
     benchmark.add_argument("--startup-timeout", type=float, default=120.0)
     benchmark.add_argument("--request-timeout", type=float, default=300.0)
+    benchmark.add_argument("--prompt-set", default="default", help="prompt 集名称（默认 default）")
+    benchmark.add_argument("--plugin", action="append", default=[], help="插件文件路径，可重复")
+    benchmark.add_argument("--metric", action="append", default=[], help="插件指标采集器名称，可重复")
+    benchmark.add_argument("--no-entry-points", action="store_true", help="不自动发现 entry point 插件")
     benchmark.add_argument("--out", help="基准报告 JSON 输出路径")
     benchmark.set_defaults(func=cmd_benchmark)
 
@@ -1032,6 +1397,74 @@ def build_parser() -> argparse.ArgumentParser:
     upgrade.add_argument("--json", action="store_true", help="输出 JSON")
     upgrade.set_defaults(func=cmd_upgrade)
 
+    quality = sub.add_parser("quality", help="运行固定任务质量护栏")
+    _add_model_args(quality)
+    quality.add_argument("--url", help="已有 llama-server 地址；省略则自行启动")
+    quality.add_argument("--max-tokens", type=int, default=8)
+    quality.add_argument("--timeout", type=float, default=120.0)
+    quality.add_argument("--baseline", help="基线质量报告 JSON 或含 quality 的配方")
+    quality.add_argument(
+        "--max-drop", type=float, default=DEFAULT_MAX_DROP,
+        help="相对基线允许的最大准确率下降（默认 0.05）",
+    )
+    quality.add_argument("--startup-timeout", type=float, default=120.0)
+    quality.add_argument("--out", help="质量报告 JSON 输出路径")
+    quality.set_defaults(func=cmd_quality)
+
+    recipe = sub.add_parser("recipe", help="创建 / 查看 / 校验 / 应用配置配方")
+    recipe_sub = recipe.add_subparsers(dest="recipe_command", required=True)
+    recipe_create = recipe_sub.add_parser("create", help="生成脱敏配方与报告")
+    _add_model_args(recipe_create)
+    recipe_create.add_argument("--name", help="配方名称")
+    recipe_create.add_argument("--description", default="", help="配方说明")
+    recipe_create.add_argument("--benchmark", help="基准报告 JSON 路径")
+    recipe_create.add_argument("--quality", help="质量报告 JSON 路径")
+    recipe_create.add_argument(
+        "--include-secrets", action="store_true",
+        help="在配方中包含 API key 与本地路径（默认脱敏）",
+    )
+    recipe_create.add_argument("--out", required=True, help="配方 JSON 输出路径")
+    recipe_create.set_defaults(func=cmd_recipe_create)
+
+    recipe_show = recipe_sub.add_parser("show", help="查看配方摘要")
+    recipe_show.add_argument("path")
+    recipe_show.add_argument("--json", action="store_true")
+    recipe_show.set_defaults(func=cmd_recipe_show)
+
+    recipe_validate = recipe_sub.add_parser("validate", help="校验配方结构")
+    recipe_validate.add_argument("path")
+    recipe_validate.add_argument("--json", action="store_true")
+    recipe_validate.set_defaults(func=cmd_recipe_validate)
+
+    recipe_apply = recipe_sub.add_parser("apply", help="把配方应用为本地 LaunchConfig")
+    recipe_apply.add_argument("path")
+    recipe_apply.add_argument("--model", help="本地 GGUF 模型路径")
+    recipe_apply.add_argument("--server", default=None, help="llama-server 路径")
+    recipe_apply.add_argument("--host", default=None)
+    recipe_apply.add_argument("--port", type=int, default=None)
+    recipe_apply.add_argument("--out", help="写出配置 JSON")
+    recipe_apply.add_argument("--json", action="store_true")
+    recipe_apply.add_argument(
+        "--include-secrets", action="store_true", help="输出中包含 API key"
+    )
+    recipe_apply.set_defaults(func=cmd_recipe_apply)
+
+    plugins = sub.add_parser("plugins", help="列出已加载插件能力")
+    plugins.add_argument("--plugin", action="append", default=[], help="插件文件路径")
+    plugins.add_argument("--no-entry-points", action="store_true")
+    plugins.add_argument("--json", action="store_true")
+    plugins.set_defaults(func=cmd_plugins)
+
+    models = sub.add_parser("models", help="通过模型来源查找 GGUF")
+    models.add_argument("--source", default="local", help="模型来源名称")
+    models.add_argument("--query", default="", help="搜索关键字")
+    models.add_argument("--limit", type=int, default=20)
+    models.add_argument("--model-dir", action="append", default=[], help="本地来源目录")
+    models.add_argument("--plugin", action="append", default=[], help="插件文件路径")
+    models.add_argument("--no-entry-points", action="store_true")
+    models.add_argument("--json", action="store_true")
+    models.set_defaults(func=cmd_models)
+
     sub.add_parser("gui", help="启动 Tkinter 界面")
     return parser
 
@@ -1072,6 +1505,8 @@ def main(argv: list[str] | None = None) -> int:
         return _run_gui()
     try:
         return int(args.func(args))
-    except (OSError, ValueError, FileNotFoundError, argparse.ArgumentTypeError) as exc:
+    except (
+        OSError, ValueError, FileNotFoundError, argparse.ArgumentTypeError, PluginError
+    ) as exc:
         _progress(f"错误：{exc}")
         return 1

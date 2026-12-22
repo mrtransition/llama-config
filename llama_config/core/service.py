@@ -9,6 +9,7 @@ from typing import Any
 
 from .benchmark import BenchmarkHarness, BenchmarkResult
 from .command import CommandBuilder
+from .quality import QualityReport, run_quality
 from .config import (
     EstimateResult,
     HardwareProfile,
@@ -71,6 +72,7 @@ class AppService:
         self.benchmark = BenchmarkHarness()
         self.help = HelpParser(server_path)
         self.last_benchmark: BenchmarkResult | None = None
+        self.last_quality: QualityReport | None = None
         self.supported_flags: set[str] | None = None
         self.value_flags: set[str] | None = None
 
@@ -208,8 +210,26 @@ class AppService:
             pid=self.process.pid,
             startup_seconds=startup_seconds,
             progress=progress,
+            hardware=self.hardware.__dict__,
         )
         result.llama_version = detect_llama_version(self.config.server_path)
         result.hardware = self.hardware.__dict__
         self.last_benchmark = result
         return result
+
+    def run_quality(
+        self,
+        *,
+        max_tokens: int = 8,
+        timeout: float = 120.0,
+        progress=None,
+    ) -> QualityReport:
+        report = run_quality(
+            self.server_url(),
+            label="mine",
+            max_tokens=max_tokens,
+            timeout=timeout,
+            progress=progress,
+        )
+        self.last_quality = report
+        return report

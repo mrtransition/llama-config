@@ -1,8 +1,15 @@
-# llama-config v0.9 实操指南
+# llama-config v1.0 实操指南
 
-> 文件名沿用 v0.2，便于已有链接继续访问；内容已更新到 v0.9。
+> 文件名沿用 v0.2，便于已有链接继续访问；内容已更新到 v1.0。
 
-本文档面向第一次使用 `llama-config` 的用户，按“安装 → 估算 → 调参 → 基准 → 审计 → 导出”的顺序给出可照做的步骤，并解释每一步在验证什么。
+本文档面向第一次使用 `llama-config` 的用户，按“安装 → 估算 → 调参 → 基准 → 质量护栏 → 配方 / 插件 → 审计 → 导出”的顺序给出可照做的步骤，并解释每一步在验证什么。
+
+v1.0 的主要变化：
+
+- 配置配方：`recipe create / show / validate / apply` 生成可分享的声明式 JSON，默认脱敏 API key 与本地路径，可嵌入估算、基准与质量报告。
+- 质量护栏：`quality` 在内置固定选择题集上以贪心解码评分，支持 `--baseline` + `--max-drop` 与退出码 3；GUI 基准卡片新增“质量护栏”和“保存质量”。
+- 插件化运行器：`benchmark --prompt-set / --metric` 使用自定义 prompt 集与指标采集器，`models --source` 使用模型来源；`--plugin file.py` 或 entry point 组 `llama_config.plugins` 注册。
+- 验证扩展到 184 项测试；Windows GUI / CLI 单文件 exe 重新打包。
 
 v0.9 的主要变化：
 
@@ -605,6 +612,50 @@ llama-config benchmark --model model.gguf \
 - 显存峰值来自全局采样，可能包含其它进程。
 - 估算值与实测值有偏差时，以实测为准。
 
+### 8.5 质量护栏、配方与插件（v1.0）
+
+**质量护栏**
+
+```bash
+# 自行启动服务并运行内置 12 道选择题
+llama-config quality --model model.gguf --out quality.json
+
+# 复用已有服务，并和基线比较（允许下降 5 个百分点）
+llama-config quality --model model.gguf --url http://127.0.0.1:18080 \
+  --baseline quality-baseline.json --max-drop 0.05 --json
+```
+
+- 固定任务集 `builtin-v1`，贪心解码（temperature 0、top-k 1、固定 seed），按选项字母评分。
+- 退出码：全部任务成功且护栏通过为 0；请求错误为 1；基线护栏未通过为 3。
+- GUI 在基准卡片点击 **质量护栏**，完成后可 **保存质量**。
+- 它用于检查量化 / KV cache / 参数变更是否造成明显退化，不是通用能力榜单。
+
+**配置配方**
+
+```bash
+llama-config recipe create --model model.gguf --ctx 32768 --ngl 32 \
+  --benchmark report.json --quality quality.json --name my-rig --out recipe.json
+llama-config recipe validate recipe.json --json
+llama-config recipe show recipe.json
+llama-config recipe apply recipe.json --model D:/models/model.gguf \
+  --server llama-server --port 18080 --out config.json --json
+```
+
+- 配方 schema v1 包含模型指纹、硬件快照、声明式配置、估算、基准与质量报告。
+- 默认不保存 API key 与本地绝对路径，模型路径使用 `model.gguf` 占位；应用时用 `--model` 注入本地文件。`--include-secrets` 才会保留敏感字段，分享前请确认。
+- `recipe apply --out` 写出的配置可直接传给 `estimate / benchmark / export --config`。
+
+**插件**
+
+```bash
+llama-config plugins --json
+llama-config benchmark --model model.gguf --plugin ./my_plugin.py \
+  --prompt-set custom --metric my_metrics --out report.json
+llama-config models --source local --model-dir D:/models --query qwen --json
+```
+
+插件文件提供 `register(registry)`，可注册 prompt 集、指标采集器和模型来源；也可以安装带 entry point 组 `llama_config.plugins` 的包自动发现。指标采集器收到的上下文已脱敏，不包含 API key；结果写入基准报告的 `plugin_metrics`。
+
 ---
 
 ## 9. 预设管理
@@ -751,7 +802,7 @@ GUI 流程：
 python -m unittest discover -s tests -v
 ```
 
-当前覆盖 165 项用例，包括 GGUF 解析与损坏回退、显存估算与置信区间、策略收敛、校验阻断、argv 构建与跨平台导出格式、TOML 往返、进程状态机与并发启停 / 强制终止、资源释放、SSE 基准采集、SQLite 历史与校准、自动调参剪枝 / OOM / 回滚 / 稳定性复测、推荐解释、AI 审计脱敏与响应解析、API key 脱敏（审计 / 导出 / 预设 / 历史 / 日志 / 预览）、基准报告 schema 兼容、llama-server 兼容性诊断与升级辅助，以及 CLI 八个命令的 `--json` 输出。
+当前覆盖 184 项用例，包括 GGUF 解析与损坏回退、显存估算与置信区间、策略收敛、校验阻断、argv 构建与跨平台导出格式、TOML 往返、进程状态机与并发启停 / 强制终止、资源释放、SSE 基准采集、SQLite 历史与校准、自动调参剪枝 / OOM / 回滚 / 稳定性复测、推荐解释、AI 审计脱敏与响应解析、API key 脱敏（审计 / 导出 / 预设 / 历史 / 日志 / 预览）、基准报告 schema 兼容、llama-server 兼容性诊断与升级辅助、质量护栏评分与基线对比、配方脱敏 / 校验 / 应用、插件注册与基准指标采集，以及 CLI 全部命令的 `--json` 输出。
 
 ---
 
@@ -765,5 +816,7 @@ python -m unittest discover -s tests -v
 - AI 审计是**非确定性建议**：模型可能误判或幻觉，不能作为放行依据；默认仅 localhost，远程需显式 `--allow-remote-ai`。
 - AI 审计当前只在 CLI 提供，GUI 尚未集成。
 - 自动调参不承诺固定低延迟返回，按预算执行；候选硬上限为 50。
+- 质量护栏是轻量回归工具：内置任务集、贪心解码、无外部依赖，不承诺覆盖模型通用能力。
+- 插件是本机受信任代码；`--plugin` 与 entry point 会自动 import 并执行插件模块，请只加载可信来源。配方默认脱敏，但 `--include-secrets` 会保留 API key 与本地路径。
 - GitHub Actions CI 只运行单元测试与估算回归，不包含真实 GGUF 模型；历史性能验收需要在本地用目标模型和硬件运行基准。
 - 工具不修改模型权重，也不承诺比默认配置更快；收益来自显式化的配置选择与实测验证。

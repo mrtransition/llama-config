@@ -161,6 +161,9 @@ class BenchmarkHarness:
         startup_seconds: float = 0.0,
         progress: Callable[[str], None] | None = None,
         timeout: float = 300.0,
+        plugin_registry: Any | None = None,
+        metric_collectors: list[str] | None = None,
+        hardware: dict[str, Any] | None = None,
     ) -> BenchmarkResult:
         prompts = prompts or DEFAULT_PROMPTS
         base_url = base_url or f"http://{config.host}:{config.port}"
@@ -182,6 +185,7 @@ class BenchmarkHarness:
             cold_start=cold_start,
             prompts=list(prompts),
             max_tokens=max_tokens,
+            hardware=dict(hardware) if hardware else {},
         )
 
         sampler = _PeakSampler(pid=pid)
@@ -221,7 +225,47 @@ class BenchmarkHarness:
                 generated_tokens=int(sum(s.generated_tokens for s in samples) / len(samples)),
                 prompt_tokens=int(sum(s.prompt_tokens for s in samples) / len(samples)),
             )
+        if plugin_registry is not None and metric_collectors:
+            result.plugin_metrics = self._collect_plugin_metrics(
+                plugin_registry,
+                metric_collectors,
+                config=config,
+                model=model,
+                base_url=base_url,
+                result=result,
+            )
         return result
+
+    @staticmethod
+    def _collect_plugin_metrics(
+        registry: Any,
+        names: list[str],
+        *,
+        config: LaunchConfig,
+        model: ModelInfo,
+        base_url: str,
+        result: BenchmarkResult,
+    ) -> dict[str, Any]:
+        from .plugins import MetricContext, collect_metric_values
+
+        model_data = {
+            "display_name": model.display_name,
+            "arch": model.arch,
+            "quant": model.quant,
+            "layers": model.layers,
+            "ctx_max": model.ctx_max,
+            "weight_gb": model.weight_gb,
+            "sha256": model.sha256,
+        }
+        context = MetricContext(
+            config=config.to_public_dict(),
+            model=model_data,
+            hardware=dict(result.hardware),
+            base_url=base_url,
+            llama_version=result.llama_version,
+            metrics=result.metrics.__dict__.copy(),
+        )
+        return collect_metric_values(registry, names, context)
 
     @staticmethod
     def _median(values: list[float]) -> float:
@@ -247,6 +291,7 @@ def aggregate_results(results: list[BenchmarkResult], label: str = "mine") -> Be
         llama_version=base.llama_version,
         hardware=dict(base.hardware),
         samples=samples,
+        plugin_metrics=dict(base.plugin_metrics),
     )
     ttft = [s.ttft_ms for s in samples if s.ttft_ms > 0]
     tps = [s.tokens_per_second for s in samples if s.tokens_per_second > 0]
@@ -299,6 +344,7 @@ def result_to_dict(result: BenchmarkResult) -> dict[str, Any]:
         "hardware": result.hardware,
         "metrics": result.metrics.__dict__,
         "samples": [s.__dict__ for s in result.samples],
+        "plugin_metrics": result.plugin_metrics,
     }
 
 
@@ -326,4 +372,8 @@ def load_result(path: str) -> BenchmarkResult:
             _metrics_from_dict(sample)
             for sample in (samples if isinstance(samples, list) else [])
         ],
+        plugin_metrics=(
+            dict(data.get("plugin_metrics"))
+            if isinstance(data.get("plugin_metrics"), dict) else {}
+        ),
     )

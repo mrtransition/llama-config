@@ -1,4 +1,4 @@
-"""主窗口：llama-config v0.9 的可视化配置界面。"""
+"""主窗口：llama-config v1.0 的可视化配置界面。"""
 
 from __future__ import annotations
 
@@ -16,6 +16,7 @@ from ..core.config import DEFAULT_PORT, CheckLevel, FitStatus, ProcessState
 from ..core.estimator import KV_OPTIONS, kv_factor
 from ..core.gguf import scan_directory
 from ..core.guard import port_in_use
+from ..core.quality import save_quality
 from ..core.service import AppService, AppState
 from ..core.upgrade import diagnose_unsupported_model, upgrade_server
 from .theme import (
@@ -357,6 +358,8 @@ class MainWindow:
         self._toast_window: tk.Toplevel | None = None
         self._bench_queue: "queue.Queue[tuple[str, object]]" = queue.Queue()
         self._bench_running = False
+        self._quality_queue: "queue.Queue[tuple[str, object]]" = queue.Queue()
+        self._quality_running = False
         self._baseline_snapshot = None
         self._started_at: float | None = None
         self._ready_startup_seconds = 0.0
@@ -369,7 +372,7 @@ class MainWindow:
 
         self._create_vars()
         setup_theme(root, self._theme_name)
-        root.title("llama-config v0.9 · 省内存 / 高效配置")
+        root.title("llama-config v1.0 · 省内存 / 高效配置")
         root.geometry("1500x960")
         root.minsize(1180, 720)
         root.protocol("WM_DELETE_WINDOW", self._on_close)
@@ -502,6 +505,9 @@ class MainWindow:
         self.bench_hint_var = tk.StringVar(
             value="启动服务后点击“运行基准”，固定 prompt 集与生成长度。"
         )
+        self.quality_hint_var = tk.StringVar(
+            value="质量护栏：固定选择题集，贪心解码，适合做量化 / KV 取舍的回归检查。"
+        )
         self.release_var = tk.StringVar(value="")
         self.log_hint_var = tk.StringVar(value="")
         self.cold_start_var = tk.BooleanVar(value=True)
@@ -530,7 +536,7 @@ class MainWindow:
         label(brand, "llama-config", size=13, bold=True, bg="sidebar").pack(
             side="left", padx=(8, 0)
         )
-        label(brand, "v0.9 · 省内存 / 高效配置", size=8, color="muted", bg="sidebar").pack(
+        label(brand, "v1.0 · 省内存 / 高效配置", size=8, color="muted", bg="sidebar").pack(
             side="left", padx=(8, 0), pady=(3, 0)
         )
 
@@ -1030,6 +1036,8 @@ class MainWindow:
         self._refresh()
         if self._bench_running and hasattr(self, "bench_btn"):
             self.bench_btn.configure(state="disabled")
+        if self._quality_running and hasattr(self, "quality_btn"):
+            self.quality_btn.configure(state="disabled")
         self.root.after(120, self.root.focus_set)
 
     def _show_page(self, key: str) -> None:
@@ -1666,13 +1674,23 @@ class MainWindow:
         actions = tk.Frame(card.body, bg=COLORS["panel"])
         actions.pack(fill="x", pady=(8, 0))
         checkbutton(actions, "冷启动", self.cold_start_var).pack(side="left", padx=(0, 8))
+        self.quality_btn = self._btn(
+            actions, "质量护栏", self._run_quality, small=True
+        )
+        self.quality_btn.pack(side="left", padx=(5, 0))
         self._btn(actions, "保存报告", self._save_report, small=True).pack(
+            side="left", padx=(5, 0)
+        )
+        self._btn(actions, "保存质量", self._save_quality_report, small=True).pack(
             side="left", padx=(5, 0)
         )
 
         hint = label(card.body, "", size=8, color="muted2", wraplength=self._wrap, justify="left")
         hint.pack(fill="x", pady=(7, 0))
         hint.configure(textvariable=self.bench_hint_var)
+        qhint = label(card.body, "", size=8, color="muted2", wraplength=self._wrap, justify="left")
+        qhint.pack(fill="x", pady=(2, 0))
+        qhint.configure(textvariable=self.quality_hint_var)
 
     def _bench_col(self, parent, col, who, tag, color, ttft_var, tps_var, vram_var):
         box = tk.Frame(parent, bg=COLORS["panel3"], padx=9, pady=7,
@@ -2711,6 +2729,74 @@ class MainWindow:
             return
         save_result(self.service.last_benchmark, path)
         self._toast("基准报告已保存")
+
+    def _run_quality(self) -> None:
+        if self._quality_running:
+            return
+        if not (self.service.process.is_running and self.service.process.state is ProcessState.RUNNING):
+            self._toast("请先启动 llama-server 并等待就绪")
+            return
+        self._quality_running = True
+        self.quality_btn.configure(state="disabled")
+        self.quality_hint_var.set("正在运行质量护栏...")
+        while True:
+            try:
+                self._quality_queue.get_nowait()
+            except queue.Empty:
+                break
+
+        def work():
+            try:
+                report = self.service.run_quality(
+                    progress=lambda msg: self._quality_queue.put(("progress", msg)),
+                )
+                self._quality_queue.put(("done", report))
+            except Exception as exc:
+                self._quality_queue.put(("error", exc))
+
+        threading.Thread(target=work, daemon=True).start()
+        self.root.after(200, self._poll_quality)
+
+    def _poll_quality(self) -> None:
+        try:
+            while True:
+                kind, payload = self._quality_queue.get_nowait()
+                if kind == "progress":
+                    self.quality_hint_var.set(str(payload))
+                elif kind == "done":
+                    self._quality_running = False
+                    self.quality_btn.configure(state="normal")
+                    report = payload
+                    self.quality_hint_var.set(
+                        f"质量护栏完成：{report.correct}/{report.total} "
+                        f"（{report.accuracy:.1%}）"
+                        + (f"；错误：{report.error}" if report.error else "")
+                    )
+                    return
+                elif kind == "error":
+                    self._quality_running = False
+                    self.quality_btn.configure(state="normal")
+                    self.quality_hint_var.set(f"质量护栏失败：{payload}")
+                    return
+        except queue.Empty:
+            pass
+        if self._quality_running:
+            self.root.after(200, self._poll_quality)
+
+    def _save_quality_report(self) -> None:
+        if not self.service.last_quality:
+            self._toast("还没有可保存的质量报告")
+            return
+        path = filedialog.asksaveasfilename(
+            title="保存质量报告",
+            defaultextension=".json",
+            filetypes=[("JSON", "*.json")],
+            initialfile="llama-config-quality.json",
+        )
+        if not path:
+            return
+        save_quality(self.service.last_quality, path)
+        self._toast("质量报告已保存")
 
     # ==================================================================
     # 杂项
