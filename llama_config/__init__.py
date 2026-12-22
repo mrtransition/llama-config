@@ -1,6 +1,6 @@
 """llama-config：可视化配置 llama.cpp，显式化省内存杠杆。"""
 
-__version__ = "0.6.0"
+__version__ = "0.7.0"
 
 from .core.ai_audit import (  # noqa: F401
     AIAuditResult,

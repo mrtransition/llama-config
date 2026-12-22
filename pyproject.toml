@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "llama-config"
-version = "0.6.0"
+version = "0.7.0"
 description = "llama.cpp 显存估算、自动调参、基准、历史与配置导出"
 readme = "README.md"
 requires-python = ">=3.11"

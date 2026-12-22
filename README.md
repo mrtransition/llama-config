@@ -1,9 +1,17 @@
-# llama-config v0.6
+# llama-config v0.7
 
-`llama-config` 是 llama.cpp / llama-server 的显存与性能优化闭环工具：
+`llama-config` 是专注 llama.cpp / llama-server 的显存与性能优化闭环工具：
 **估算 → 调参 → 基准 → 历史 → 导出**。
 
 不做大而全，只回答一个问题：**在给定 llama.cpp 模型和硬件上，哪组启动参数更省显存或更快，并且被基准验证过？**
+
+## v0.7 更新
+
+- **聚焦 llama-server**：移除 Ollama 基线与对比链路，现代布局为 `配置 / 估算 / 校验 / 运行` 四页。
+- **结构精简**：删除 Ollama 本地探测与对比数据模型；`--alias` 改为按模型显示名或文件名生成（`core/naming.py`）。
+- **基准更直接**：基准页只展示当前 llama-server 配置的采集结果，保留保存报告、历史库与估算校准。
+- **文档同步**：README、实操指南与交互原型同步移除对比内容。
+- **验证**：145 项测试通过；Windows GUI / CLI 单文件 exe 已重新打包。
 
 ## 功能
 
@@ -140,6 +148,7 @@ llama_config/
     config.py        数据模型（LaunchConfig / EstimateResult / ...）
     ai_audit.py      AI 参数审计（脱敏上下文 / OpenAI 兼容适配器）
     gguf.py          GGUF header 解析
+    naming.py        --alias 名称生成
     hardware.py      GPU / RAM / CPU 检测
     estimator.py     显存估算、置信区间与校准
     policy.py        省内存策略推荐
@@ -165,7 +174,7 @@ tests/               core / CLI 单元测试
 ## 文档
 
 - [开发计划](docs/开发计划.md)：v0.1 范围、阶段与验收指标。
-- [实操指南 v0.6](docs/llama-config%20实操指南%20v0.2.md)：安装、CLI 闭环、AI 参数审计、模型兼容性诊断与升级、完整参数配置、调参、基准与故障排查（文件名沿用 v0.2）。
+- [实操指南 v0.7](docs/llama-config%20实操指南%20v0.2.md)：安装、CLI 闭环、AI 参数审计、模型兼容性诊断与升级、完整参数配置、调参、基准与故障排查（文件名沿用 v0.2）。
 - [llama-server 参数](docs/llama-server%20参数.md)：GUI 参数表与完整参数文档的参考来源。
 - [方案 v0.2](docs/llama-config%20方案%20v0.2.md)：目标、指标与模块设计。
 - [交互原型](docs/原型.html)：界面参考。
