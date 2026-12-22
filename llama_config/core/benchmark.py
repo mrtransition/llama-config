@@ -1,4 +1,4 @@
-"""基准采集与 Ollama 基线对比（方案 5.1 / FR-07）。"""
+"""llama-server 基准采集、聚合与报告（方案 5.1 / FR-07）。"""
 
 from __future__ import annotations
 
@@ -14,8 +14,6 @@ from typing import Any, Callable
 from .config import (
     BenchmarkMetrics,
     BenchmarkResult,
-    ComparisonReport,
-    ComparisonRow,
     LaunchConfig,
     ModelInfo,
 )
@@ -231,175 +229,6 @@ class BenchmarkHarness:
             return 0.0
         return round(values[len(values) // 2], 2)
 
-    def compare_with_baseline(
-        self, result: BenchmarkResult, baseline: BenchmarkResult
-    ) -> ComparisonReport:
-        mine, base = result.metrics, baseline.metrics
-        rows = [
-            ComparisonRow("TTFT", mine.ttft_ms, base.ttft_ms, "ms", lower_is_better=True),
-            ComparisonRow("生成吞吐", mine.tokens_per_second, base.tokens_per_second, "tok/s"),
-            ComparisonRow("显存峰值", mine.gpu_peak_gb, base.gpu_peak_gb, "GB", lower_is_better=True),
-            ComparisonRow("RSS 峰值", mine.rss_peak_gb, base.rss_peak_gb, "GB", lower_is_better=True),
-            ComparisonRow("启动到可服务", mine.startup_seconds, base.startup_seconds, "s", lower_is_better=True),
-        ]
-        notes: list[str] = []
-        if base.gpu_peak_gb:
-            save = (base.gpu_peak_gb - mine.gpu_peak_gb) / base.gpu_peak_gb * 100
-            notes.append(
-                f"显存峰值{'降低' if save >= 0 else '升高'} {abs(save):.1f}%"
-                + ("（达到 ≥20% 目标）" if save >= 20 else "")
-            )
-        if base.tokens_per_second:
-            ratio = mine.tokens_per_second / base.tokens_per_second * 100
-            notes.append(f"吞吐为基线的 {ratio:.1f}%" + ("（≥95% 达标）" if ratio >= 95 else "（低于 95%）"))
-        if base.ttft_ms:
-            ttft = (mine.ttft_ms - base.ttft_ms) / base.ttft_ms * 100
-            notes.append(f"TTFT 变化 {ttft:+.1f}%" + ("（≤10% 达标）" if ttft <= 10 else "（劣化超过 10%）"))
-        if baseline.ollama_version:
-            notes.append(f"基线 Ollama 版本：{baseline.ollama_version}")
-        if baseline.model_sha256:
-            notes.append(f"基线模型 SHA256：{baseline.model_sha256[:16]}…")
-
-        memory_ok = bool(base.gpu_peak_gb) and (
-            (base.gpu_peak_gb - mine.gpu_peak_gb) / base.gpu_peak_gb >= 0.20
-        )
-        throughput_ok = bool(base.tokens_per_second) and (
-            mine.tokens_per_second >= base.tokens_per_second * 0.95
-        )
-        ttft_ok = bool(base.ttft_ms) and mine.ttft_ms <= base.ttft_ms * 1.10
-        parts = []
-        parts.append("显存达标" if memory_ok else "显存未达标")
-        parts.append("吞吐达标" if throughput_ok else "吞吐未达标")
-        parts.append("TTFT 达标" if ttft_ok else "TTFT 未达标")
-        return ComparisonReport(rows=rows, notes=notes, verdict=" · ".join(parts))
-
-
-class OllamaBaselineRecorder:
-    """记录 Ollama 基线（版本 / digest / 指标），便于复现与对比。"""
-
-    def __init__(self, base_url: str = "http://127.0.0.1:11434"):
-        self.base_url = base_url.rstrip("/")
-
-    def version(self) -> str:
-        try:
-            with urllib.request.urlopen(self.base_url + "/api/version", timeout=3) as resp:
-                return str(json.loads(resp.read().decode("utf-8")).get("version", ""))
-        except Exception:
-            return ""
-
-    def model_digest(self, model_name: str) -> str:
-        try:
-            req = urllib.request.Request(
-                self.base_url + "/api/tags", method="GET"
-            )
-            with urllib.request.urlopen(req, timeout=5) as resp:
-                data = json.loads(resp.read().decode("utf-8"))
-            for item in data.get("models", []):
-                if item.get("name") == model_name:
-                    return str(item.get("digest", ""))
-        except Exception:
-            pass
-        return ""
-
-    def record(
-        self,
-        model_name: str,
-        prompts: list[str] | None = None,
-        max_tokens: int = 128,
-        num_ctx: int = 4096,
-        keep_alive: str = "5m",
-        progress: Callable[[str], None] | None = None,
-    ) -> BenchmarkResult:
-        prompts = prompts or DEFAULT_PROMPTS
-        result = BenchmarkResult(
-            config_summary={
-                "backend": "ollama",
-                "num_ctx": num_ctx,
-                "keep_alive": keep_alive,
-                "kv": "f16",
-                "parallel": "default",
-            },
-            ollama_version=self.version(),
-            model_sha256=self.model_digest(model_name),
-            prompts=list(prompts),
-            max_tokens=max_tokens,
-        )
-        samples: list[BenchmarkMetrics] = []
-        sampler = _PeakSampler(pid=0)
-        sampler.start()
-        try:
-            for i, prompt in enumerate(prompts):
-                if progress:
-                    progress(f"Ollama 基线采集 {i + 1}/{len(prompts)}…")
-                payload = {
-                    "model": model_name,
-                    "prompt": prompt,
-                    "stream": True,
-                    "keep_alive": keep_alive,
-                    "options": {"num_ctx": num_ctx, "num_predict": max_tokens, "temperature": 0.7},
-                }
-                sample = self._stream_generate(payload)
-                if sample.error:
-                    result.metrics = BenchmarkMetrics(label="ollama", error=sample.error)
-                    return result
-                samples.append(BenchmarkMetrics(
-                    label="ollama",
-                    ttft_ms=round(sample.ttft_ms, 1),
-                    tokens_per_second=round(sample.tokens_per_second, 2),
-                    generated_tokens=sample.tokens,
-                    prompt_tokens=sample.prompt_tokens,
-                ))
-        finally:
-            gpu_peak, rss_peak = sampler.stop()
-        result.samples = samples
-        if samples:
-            result.metrics = BenchmarkMetrics(
-                label="ollama",
-                ttft_ms=BenchmarkHarness._median([s.ttft_ms for s in samples]),
-                tokens_per_second=BenchmarkHarness._median([s.tokens_per_second for s in samples]),
-                gpu_peak_gb=gpu_peak,
-                rss_peak_gb=rss_peak,
-                generated_tokens=int(sum(s.generated_tokens for s in samples) / len(samples)),
-                prompt_tokens=int(sum(s.prompt_tokens for s in samples) / len(samples)),
-            )
-        return result
-
-    def _stream_generate(self, payload: dict[str, Any]) -> CompletionSample:
-        sample = CompletionSample()
-        started = time.perf_counter()
-        first = None
-        count = 0
-        final: dict[str, Any] = {}
-        try:
-            with _post_json(self.base_url + "/api/generate", payload) as resp:
-                for raw in resp:
-                    line = raw.decode("utf-8", errors="replace").strip()
-                    if not line:
-                        continue
-                    try:
-                        obj = json.loads(line)
-                    except json.JSONDecodeError:
-                        continue
-                    if obj.get("response"):
-                        if first is None:
-                            first = time.perf_counter()
-                        count += 1
-                    if obj.get("done"):
-                        final = obj
-        except Exception as exc:
-            sample.error = str(exc)
-            return sample
-        elapsed = time.perf_counter() - started
-        sample.ttft_ms = (first - started) * 1000 if first else 0.0
-        sample.tokens = int(final.get("eval_count") or count)
-        eval_ns = final.get("eval_duration")
-        if eval_ns:
-            sample.tokens_per_second = sample.tokens / (int(eval_ns) / 1e9)
-        elif elapsed > 0:
-            sample.tokens_per_second = sample.tokens / elapsed
-        sample.prompt_tokens = int(final.get("prompt_eval_count") or 0)
-        return sample
-
 
 def aggregate_results(results: list[BenchmarkResult], label: str = "mine") -> BenchmarkResult:
     """合并多次基准，报告均值 / 中位数 / 方差。"""
@@ -411,7 +240,6 @@ def aggregate_results(results: list[BenchmarkResult], label: str = "mine") -> Be
     merged = BenchmarkResult(
         config_summary=dict(base.config_summary),
         model_sha256=base.model_sha256,
-        ollama_version=base.ollama_version,
         cold_start=base.cold_start,
         prompts=list(base.prompts),
         max_tokens=base.max_tokens,
@@ -448,7 +276,6 @@ def result_to_dict(result: BenchmarkResult) -> dict[str, Any]:
     return {
         "config_summary": result.config_summary,
         "model_sha256": result.model_sha256,
-        "ollama_version": result.ollama_version,
         "cold_start": result.cold_start,
         "prompts": result.prompts,
         "max_tokens": result.max_tokens,
@@ -469,7 +296,6 @@ def load_result(path: str) -> BenchmarkResult:
     return BenchmarkResult(
         config_summary=data.get("config_summary", {}),
         model_sha256=data.get("model_sha256", ""),
-        ollama_version=data.get("ollama_version", ""),
         cold_start=data.get("cold_start", True),
         prompts=data.get("prompts", []),
         max_tokens=data.get("max_tokens", 0),

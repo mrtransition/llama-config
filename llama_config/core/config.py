@@ -273,17 +273,6 @@ class EstimateResult:
         return data
 
 
-@dataclass
-class OllamaBaselineEstimate:
-    """Ollama 典型默认的粗略估算：f16 KV、np=2、全量 GPU。"""
-
-    ctx: int = 0
-    parallel: int = 2
-    kv_total_gb: float = 0.0
-    gpu_total_gb: float = 0.0
-    exceeds_vram: bool = False
-
-
 class CheckLevel(str, Enum):
     OK = "ok"
     WARN = "warn"
@@ -401,7 +390,6 @@ class BenchmarkMetrics:
 class BenchmarkResult:
     config_summary: dict[str, Any] = field(default_factory=dict)
     model_sha256: str = ""
-    ollama_version: str = ""
     cold_start: bool = True
     prompts: list[str] = field(default_factory=list)
     max_tokens: int = 0
@@ -415,31 +403,3 @@ class BenchmarkResult:
             return 0.0
         values.sort()
         return values[len(values) // 2]
-
-
-@dataclass
-class ComparisonRow:
-    metric: str
-    mine: float
-    baseline: float
-    unit: str = ""
-    lower_is_better: bool = False
-
-    @property
-    def delta_pct(self) -> float:
-        if not self.baseline:
-            return 0.0
-        return (self.mine - self.baseline) / self.baseline * 100.0
-
-    @property
-    def good(self) -> bool:
-        if not self.baseline:
-            return True
-        return self.delta_pct <= 0 if self.lower_is_better else self.delta_pct >= 0
-
-
-@dataclass
-class ComparisonReport:
-    rows: list[ComparisonRow] = field(default_factory=list)
-    notes: list[str] = field(default_factory=list)
-    verdict: str = ""

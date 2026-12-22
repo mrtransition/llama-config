@@ -1,6 +1,6 @@
 """AI 参数审计（可选、本地优先、仅建议）。
 
-用本地 OpenAI 兼容端点（llama-server / Ollama / LM Studio 等）分析最终启动
+用本地 OpenAI 兼容端点（如 llama-server）分析最终启动
 参数的合理性。不参与确定性放行：`core/validator.py` 仍是唯一阻断器，
 AI 结果标记为 advisory，且默认只允许 localhost 端点。
 """

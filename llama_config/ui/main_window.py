@@ -11,7 +11,7 @@ import tkinter as tk
 from pathlib import Path
 from tkinter import filedialog, messagebox, simpledialog, ttk
 
-from ..core.benchmark import load_result, save_result
+from ..core.benchmark import save_result
 from ..core.config import DEFAULT_PORT, CheckLevel, FitStatus, ProcessState
 from ..core.estimator import KV_OPTIONS, kv_factor
 from ..core.gguf import scan_directory
@@ -23,7 +23,6 @@ from .theme import (
     LABEL_TO_THEME,
     THEME_LABELS,
     THEMES,
-    CompareBar,
     Card,
     Collapsible,
     Meter,
@@ -67,10 +66,9 @@ METRIC_HELP_SECTIONS = [
         ("CPU 权重", "留在 CPU 的权重；越多通常越慢，但能降低显存压力。"),
         ("推荐 -ngl", "在 92% 显存预算内建议卸载到 GPU 的层数。"),
     ]),
-    ("推荐与对比", [
+    ("推荐与策略", [
         ("省内存推荐", "根据目标模式生成的参数调整建议；不会自动修改参数，需点“一键应用推荐”。"),
-        ("Ollama 典型", "按 f16 KV、np=2、常驻的典型默认估算的显存基线。"),
-        ("显存节省", "当前配置相对 Ollama 典型基线的显存节省比例。"),
+        ("适配状态", "当前配置估算值与显存预算的关系，超限时会在校验与显存条中提示。"),
     ]),
     ("基准指标", [
         ("TTFT", "首 token 延迟（Time To First Token），越低越好。"),
@@ -485,10 +483,6 @@ class MainWindow:
 
         self.policy_var = tk.StringVar(value="正在计算推荐策略…")
         self.policy_steps_var = tk.StringVar(value="")
-        self.ollama_val_var = tk.StringVar(value="—")
-        self.mine_val_var = tk.StringVar(value="—")
-        self.save_pill_var = tk.StringVar(value="—")
-        self.compare_hint_var = tk.StringVar(value="")
         self.ctx_hint_var = tk.StringVar(value="模型训练上限 —")
         self.ngl_hint_var = tk.StringVar(value="—")
         self.kv_hint_var = tk.StringVar(value="省内存首选 q8_0；启用需 Flash Attention。")
@@ -505,9 +499,6 @@ class MainWindow:
         self.mine_ttft_var = tk.StringVar(value="—")
         self.mine_tps_var = tk.StringVar(value="—")
         self.mine_vram_var = tk.StringVar(value="—")
-        self.ollama_ttft_var = tk.StringVar(value="—")
-        self.ollama_tps_var = tk.StringVar(value="—")
-        self.ollama_vram_var = tk.StringVar(value="—")
         self.bench_hint_var = tk.StringVar(
             value="启动服务后点击“运行基准”，固定 prompt 集与生成长度。"
         )
@@ -857,7 +848,7 @@ class MainWindow:
         config_page = self._make_page("config")
         self._page_heading(
             config_page, "配置",
-            "选择模型、上下文与卸载策略；估算、对比与校验在左侧页面实时更新。",
+            "选择模型、上下文与卸载策略；估算与校验在左侧页面实时更新。",
         )
         self._build_common(config_page)
         self._build_advanced(config_page)
@@ -872,18 +863,17 @@ class MainWindow:
         self._build_estimate_card(estimate_page)
         self._build_policy_card(estimate_page)
 
-        compare_page = self._make_page("compare")
+        validate_page = self._make_page("validate")
         self._page_heading(
-            compare_page, "对比与校验",
-            "同模型 / 同上下文，对比 Ollama 典型默认，并在启动前做静态检查。",
+            validate_page, "配置校验",
+            "启动前静态检查参数冲突、端口与模型兼容性。",
         )
-        self._build_compare_card(compare_page)
-        self._build_validation_card(compare_page)
+        self._build_validation_card(validate_page)
 
         run_page = self._make_page("run")
         self._page_heading(
             run_page, "运行与基准",
-            "预览命令行、启动 llama-server，采集基准并与基线对比。",
+            "预览命令行、启动 llama-server 并采集基准。",
         )
         self._build_command_card(run_page)
         self._build_benchmark_card(run_page)
@@ -919,7 +909,6 @@ class MainWindow:
         self._build_hardware_card(right.inner)
         self._build_estimate_card(right.inner)
         self._build_policy_card(right.inner)
-        self._build_compare_card(right.inner)
         self._build_validation_card(right.inner)
         self._build_command_card(right.inner)
         self._build_benchmark_card(right.inner)
@@ -947,7 +936,7 @@ class MainWindow:
         for key, icon, text in (
             ("config", "◈", "配置"),
             ("estimate", "▤", "估算"),
-            ("compare", "⇄", "对比"),
+            ("validate", "✓", "校验"),
             ("run", "▶", "运行"),
         ):
             item = tk.Frame(items, bg=COLORS["sidebar"], cursor="hand2")
@@ -1609,53 +1598,6 @@ class MainWindow:
         self.apply_policy_btn.pack(anchor="w", pady=(7, 0))
         self._tip(self.apply_policy_btn, "把推荐参数写入左侧配置；不会自动启动服务。")
 
-    def _build_compare_card(self, parent) -> None:
-        card = Card(parent, "对比 Ollama 默认", "同模型 / 同 ctx / 典型默认")
-        self._pack_card(card)
-
-        top = tk.Frame(card.body, bg=COLORS["panel"])
-        top.pack(fill="x")
-        ollama_tip = "按 f16 KV、np=2、常驻的典型默认估算的显存基线。"
-        self._metric_label(
-            top, "Ollama 典型（f16 KV · np=2 · 常驻）", ollama_tip
-        ).pack(side="left")
-        ollama_val = label(top, "", size=8)
-        ollama_val.pack(side="right")
-        ollama_val.configure(textvariable=self.ollama_val_var)
-        self._tip(ollama_val, ollama_tip)
-
-        self.compare_baseline = CompareBar(card.body, height=7, color=COLORS["violet"])
-        self.compare_baseline.pack(fill="x", pady=(3, 2))
-        self._tip(self.compare_baseline, "Ollama 典型默认的估算显存；红色虚线是显存上限。")
-        self.compare_mine = CompareBar(card.body, height=7, color=COLORS["ok"])
-        self.compare_mine.pack(fill="x", pady=(0, 3))
-        self._tip(self.compare_mine, "本工具当前配置的估算显存；红色虚线是显存上限。")
-
-        row = tk.Frame(card.body, bg=COLORS["panel"])
-        row.pack(fill="x", pady=(4, 0))
-        mine_tip = "按当前左侧参数估算的显存占用。"
-        self._metric_label(row, "本工具当前配置", mine_tip).pack(side="left")
-        mine_val = label(row, "", size=8)
-        mine_val.pack(side="right")
-        mine_val.configure(textvariable=self.mine_val_var)
-        self._tip(mine_val, mine_tip)
-
-        save_row = tk.Frame(card.body, bg=COLORS["panel"])
-        save_row.pack(fill="x", pady=(6, 0))
-        save_tip = "当前配置相对 Ollama 典型基线的显存节省比例。"
-        self._metric_label(save_row, "显存节省", save_tip).pack(side="left")
-        self.save_pill = tk.Label(
-            save_row, text="—", font=("TkDefaultFont", 8, "bold"),
-            bg=COLORS["ok_bg"], fg=COLORS["ok"], padx=8, pady=2,
-        )
-        self.save_pill.pack(side="right")
-        self.save_pill.configure(textvariable=self.save_pill_var)
-        self._tip(self.save_pill, save_tip)
-
-        hint = label(card.body, "", size=8, color="muted", wraplength=self._wrap, justify="left")
-        hint.pack(fill="x", pady=(6, 0))
-        hint.configure(textvariable=self.compare_hint_var)
-
     def _build_validation_card(self, parent) -> None:
         card = Card(parent, "配置校验", "启动前静态检查")
         self._pack_card(card)
@@ -1707,31 +1649,22 @@ class MainWindow:
         )
 
     def _build_benchmark_card(self, parent) -> None:
-        card = Card(parent, "基准对比")
+        card = Card(parent, "基准测试", "固定 prompt 集与生成长度")
         self._pack_card(card, last=True)
         self.bench_btn = self._btn(card.body, "运行基准", self._run_benchmark, small=True)
         self.bench_btn.pack(anchor="e")
 
         cols = tk.Frame(card.body, bg=COLORS["panel"])
         cols.pack(fill="x", pady=(2, 0))
-        for col in (0, 1):
-            cols.grid_columnconfigure(col, weight=1, uniform="bench")
-
-        mine = self._bench_col(cols, 0, "本工具", "当前配置", COLORS["ok"],
-                               self.mine_ttft_var, self.mine_tps_var, self.mine_vram_var)
-        ollama = self._bench_col(cols, 1, "Ollama 默认", "基线", COLORS["violet"],
-                                 self.ollama_ttft_var, self.ollama_tps_var,
-                                 self.ollama_vram_var)
+        cols.grid_columnconfigure(0, weight=1)
+        self._bench_col(
+            cols, 0, "llama-server", "当前配置", COLORS["ok"],
+            self.mine_ttft_var, self.mine_tps_var, self.mine_vram_var,
+        )
 
         actions = tk.Frame(card.body, bg=COLORS["panel"])
         actions.pack(fill="x", pady=(8, 0))
         checkbutton(actions, "冷启动", self.cold_start_var).pack(side="left", padx=(0, 8))
-        self._btn(actions, "采集 Ollama 基线", self._run_ollama_baseline, small=True).pack(
-            side="left"
-        )
-        self._btn(actions, "导入基线", self._import_baseline, small=True).pack(
-            side="left", padx=(5, 0)
-        )
         self._btn(actions, "保存报告", self._save_report, small=True).pack(
             side="left", padx=(5, 0)
         )
@@ -2137,9 +2070,9 @@ class MainWindow:
         else:
             self.fit_badge.configure(bg=COLORS["danger_bg"], fg=COLORS["danger"])
 
-        limit = hw.vram_gb or max(est.gpu_total_gb, state.ollama.gpu_total_gb, 0.001)
+        limit = hw.vram_gb or max(est.gpu_total_gb, 0.001)
         pct = min(100, est.gpu_total_gb / limit * 100) if limit else 0
-        self.vram_meter.set(est.gpu_total_gb, hw.vram_gb, state.ollama.gpu_total_gb)
+        self.vram_meter.set(est.gpu_total_gb, hw.vram_gb)
         self.vram_text_var.set(
             f"{est.gpu_total_gb:.2f} GB / {hw.vram_gb:.0f} GB"
             if hw.vram_gb else f"{est.gpu_total_gb:.2f} GB（无 GPU）"
@@ -2170,48 +2103,6 @@ class MainWindow:
             self.policy_label.configure(bg=COLORS["accent_bg"], fg=COLORS["accent"])
         self.policy_steps_var.set(" ".join(f"· {s}" for s in policy.steps[:4]))
         self.apply_policy_btn.configure(state="normal" if policy.has_changes else "disabled")
-
-        # 对比
-        has_model = bool(state.model.path)
-        baseline = state.ollama.gpu_total_gb
-        mine = est.gpu_total_gb
-        if not has_model:
-            self.ollama_val_var.set("—")
-            self.mine_val_var.set("—")
-            self.compare_baseline.set(0, hw.vram_gb)
-            self.compare_mine.set(0, hw.vram_gb)
-            self.save_pill.configure(bg=COLORS["panel3"], fg=COLORS["muted"])
-            self.save_pill_var.set("—")
-            self.compare_hint_var.set("选择模型后给出与 Ollama 典型默认的显存对比。")
-        else:
-            self.ollama_val_var.set(
-                f"{baseline:.2f} GB" + (" · 超限" if state.ollama.exceeds_vram else "")
-            )
-            over = " · 超限" if hw.vram_gb and est.gpu_total_gb > hw.vram_gb else ""
-            self.mine_val_var.set(f"{mine:.2f} GB{over}")
-            self.compare_baseline.set(baseline, hw.vram_gb)
-            self.compare_mine.set(mine, hw.vram_gb)
-            save = state.savings_pct
-            if save > 0:
-                self.save_pill.configure(bg=COLORS["ok_bg"], fg=COLORS["ok"])
-                self.save_pill_var.set(f"节省 {save:.1f}%")
-            elif save > -5:
-                self.save_pill.configure(bg=COLORS["warn_bg"], fg=COLORS["warn"])
-                self.save_pill_var.set(f"持平 / 略高 {abs(save):.1f}%")
-            else:
-                self.save_pill.configure(bg=COLORS["danger_bg"], fg=COLORS["danger"])
-                self.save_pill_var.set(f"高于基线 {abs(save):.1f}%")
-
-            if state.ollama.exceeds_vram and est.gpu_total_gb <= hw.vram_gb:
-                hint = (f"Ollama 典型默认在 {hw.vram_gb:.0f} GB 显存下会 OOM 或自动降级 ctx；"
-                        f"本配置可运行 {state.config.ctx_size} 上下文，属于内存受限场景的可用方案。")
-            elif save >= 20:
-                hint = "同条件、同 ctx 下，本配置显存峰值更低，主要来自 KV 量化与单并发。"
-            elif save > 0:
-                hint = "显存略低；可考虑进一步开启 q8_0 KV 或降低并发槽位。"
-            else:
-                hint = "当前配置显存不低于 Ollama 典型默认；建议检查 KV 精度、并发槽位与 Flash Attention。"
-            self.compare_hint_var.set(hint)
 
         self._render_validation(state)
         self._update_command(state)
@@ -2743,8 +2634,6 @@ class MainWindow:
                 break
         self._set_bench_values(self.mine_ttft_var, self.mine_tps_var, self.mine_vram_var,
                                "…", "…", "…")
-        self._set_bench_values(self.ollama_ttft_var, self.ollama_tps_var,
-                               self.ollama_vram_var, "…", "…", "…")
 
         def work():
             try:
@@ -2794,117 +2683,18 @@ class MainWindow:
             f"{metrics.tokens_per_second:.1f} tok/s",
             f"{metrics.gpu_peak_gb:.2f} GB" if metrics.gpu_peak_gb else "—",
         )
-        baseline = self.service.ollama_baseline
-        if baseline and not baseline.metrics.error:
-            bm = baseline.metrics
-            self._set_bench_values(
-                self.ollama_ttft_var, self.ollama_tps_var, self.ollama_vram_var,
-                f"{bm.ttft_ms:.0f} ms",
-                f"{bm.tokens_per_second:.1f} tok/s",
-                f"{bm.gpu_peak_gb:.2f} GB" if bm.gpu_peak_gb else "（未采样）",
-            )
-            report = self.service.comparison()
-            if report:
-                parts = []
-                for row in report.rows:
-                    if not row.baseline:
-                        continue
-                    parts.append(f"{row.metric} {row.delta_pct:+.1f}%")
-                self.bench_hint_var.set(
-                    f"{report.verdict} · " + " / ".join(parts)
-                    + (" ｜ " + "；".join(report.notes) if report.notes else "")
-                )
-                return
-        if not baseline:
-            self.bench_hint_var.set(
-                f"采集完成：TTFT {metrics.ttft_ms:.0f} ms · "
-                f"{metrics.tokens_per_second:.1f} tok/s。"
-                "点击“采集 Ollama 基线”生成对比。"
-            )
-        else:
-            self.bench_hint_var.set(
-                f"采集完成：TTFT {metrics.ttft_ms:.0f} ms · "
-                f"{metrics.tokens_per_second:.1f} tok/s（基线采集失败或为空）。"
-            )
+        self.bench_hint_var.set(
+            f"采集完成：TTFT {metrics.ttft_ms:.0f} ms · "
+            f"{metrics.tokens_per_second:.1f} tok/s · "
+            f"显存峰值 {metrics.gpu_peak_gb:.2f} GB。"
+            if metrics.gpu_peak_gb
+            else f"采集完成：TTFT {metrics.ttft_ms:.0f} ms · "
+            f"{metrics.tokens_per_second:.1f} tok/s。"
+        )
 
     def _set_bench_values(self, *pairs) -> None:
         for i in range(0, len(pairs), 2):
             pairs[i].set(pairs[i + 1])
-
-    def _run_ollama_baseline(self) -> None:
-        if self._bench_running:
-            return
-        name = simpledialog.askstring(
-            "采集 Ollama 基线",
-            "Ollama 模型名（例如 qwen2.5-coder:7b）：",
-            initialvalue=self.service.model.display_name or "",
-            parent=self.root,
-        )
-        if not name:
-            return
-        self._bench_running = True
-        self.bench_btn.configure(state="disabled")
-        self.bench_hint_var.set("正在查询 Ollama 并采集基线…")
-        while True:
-            try:
-                self._bench_queue.get_nowait()
-            except queue.Empty:
-                break
-
-        def work():
-            try:
-                result = self.service.run_ollama_baseline(
-                    name.strip(),
-                    progress=lambda msg: self._bench_queue.put(("progress", msg)),
-                )
-                self._bench_queue.put(("ollama", result))
-            except Exception as exc:
-                self._bench_queue.put(("error", exc))
-
-        threading.Thread(target=work, daemon=True).start()
-        self.root.after(200, self._poll_ollama)
-
-    def _poll_ollama(self) -> None:
-        try:
-            while True:
-                kind, payload = self._bench_queue.get_nowait()
-                if kind == "progress":
-                    self.bench_hint_var.set(str(payload))
-                elif kind == "ollama":
-                    self._bench_running = False
-                    self.bench_btn.configure(state="normal")
-                    self._on_ollama_done(payload)
-                    return
-                elif kind == "error":
-                    self._bench_running = False
-                    self.bench_btn.configure(state="normal")
-                    self.bench_hint_var.set(f"Ollama 基线采集失败：{payload}")
-                    return
-        except queue.Empty:
-            pass
-        if self._bench_running:
-            self.root.after(200, self._poll_ollama)
-
-    def _on_ollama_done(self, result) -> None:
-        metrics = result.metrics
-        if metrics.error:
-            self.bench_hint_var.set(
-                f"Ollama 基线采集失败：{metrics.error}。请确认 Ollama 已启动（11434）。"
-            )
-            return
-        self._set_bench_values(
-            self.ollama_ttft_var, self.ollama_tps_var, self.ollama_vram_var,
-            f"{metrics.ttft_ms:.0f} ms",
-            f"{metrics.tokens_per_second:.1f} tok/s",
-            "（未采样）",
-        )
-        self.bench_hint_var.set(
-            f"Ollama {result.ollama_version or ''} 基线已采集："
-            f"TTFT {metrics.ttft_ms:.0f} ms · {metrics.tokens_per_second:.1f} tok/s。"
-            "运行本工具基准后自动生成对比。"
-        )
-        if self.service.last_benchmark:
-            self._on_benchmark_done(self.service.last_benchmark)
 
     def _save_report(self) -> None:
         if not self.service.last_benchmark:
@@ -2920,29 +2710,6 @@ class MainWindow:
             return
         save_result(self.service.last_benchmark, path)
         self._toast("基准报告已保存")
-
-    def _import_baseline(self) -> None:
-        path = filedialog.askopenfilename(
-            title="导入 Ollama 基线报告",
-            filetypes=[("JSON", "*.json"), ("所有文件", "*.*")],
-        )
-        if not path:
-            return
-        try:
-            result = load_result(path)
-        except Exception as exc:
-            messagebox.showerror("导入失败", str(exc), parent=self.root)
-            return
-        self.service.ollama_baseline = result
-        bm = result.metrics
-        if not bm.error:
-            self._set_bench_values(
-                self.ollama_ttft_var, self.ollama_tps_var, self.ollama_vram_var,
-                f"{bm.ttft_ms:.0f} ms",
-                f"{bm.tokens_per_second:.1f} tok/s",
-                f"{bm.gpu_peak_gb:.2f} GB" if bm.gpu_peak_gb else "（未采样）",
-            )
-        self._toast("Ollama 基线已导入")
 
     # ==================================================================
     # 杂项

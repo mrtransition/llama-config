@@ -25,8 +25,7 @@ v0.6 的主要变化：
 | llama.cpp | `llama-server` 在 `PATH` 中，或准备好完整路径 |
 | 模型 | 本地 `.gguf` 文件 |
 | GPU（可选） | NVIDIA（`nvidia-smi`）、AMD（`rocm-smi`）或 Apple Metal |
-| Ollama（可选） | 需要生成 Ollama 基线时使用，默认地址 `127.0.0.1:11434` |
-| AI 端点（可选） | 需要 AI 审计时使用；支持 llama-server、Ollama、LM Studio 等 OpenAI 兼容端点 |
+| AI 端点（可选） | 需要 AI 审计时使用；默认指向本地 `llama-server` 的 OpenAI 兼容接口 |
 
 先确认 `llama-server` 可用：
 
@@ -230,18 +229,6 @@ llama-config export --model model.gguf --format json
 
 默认端点是 `http://127.0.0.1:18080/v1/chat/completions`，即本地 `llama-server` 的 OpenAI 兼容接口。
 
-也可以用 Ollama：
-
-```bash
-ollama serve
-llama-config audit --model model.gguf --from-history \
-  --ai \
-  --ai-endpoint http://127.0.0.1:11434/v1/chat/completions \
-  --ai-model qwen2.5-coder:7b
-```
-
-LM Studio 等提供 OpenAI 兼容 `/v1/chat/completions` 的工具同样可用。
-
 如果本地没有可用端点，AI 状态会显示 `unavailable`，但确定性校验和审计输出仍然正常。
 
 ### 4.3 命令与参数
@@ -339,7 +326,7 @@ llama-config audit --model model.gguf --from-history \
 
 | 现象 | 原因 | 处理 |
 |---|---|---|
-| `AI 审计：unavailable` | 端点未启动或地址不对 | 先启动 llama-server / Ollama，或用 `--ai-endpoint` 指定 |
+| `AI 审计：unavailable` | 端点未启动或地址不对 | 先启动 llama-server，或用 `--ai-endpoint` 指定 |
 | `AI 审计：error` | HTTP 错误、超时、返回不是合法 JSON | 换一个模型或端点；确定性校验仍可单独使用 |
 | `AI 端点不是 localhost` | 未加 `--allow-remote-ai` | 确认隐私后可显式允许 |
 | AI 结论与估算冲突 | 模型判断可能不可靠 | 以确定性校验和实测基准为准 |
@@ -366,7 +353,7 @@ GUI 与 CLI 共用同一套 core，适合交互式调参和启动。指标名旁
 - 读取 GGUF 元数据（层数、训练 ctx 上限、KV 头数、量化类型）。
 - 把 ctx 设为 `min(训练上限, 32768)`。
 - 把 `-ngl` 设为估算推荐值。
-- 自动填 `--alias`：普通 GGUF 用文件名；Ollama blob 会尝试从本地 manifest 还原成 `模型名:tag`。
+- 自动填 `--alias`：按模型显示名或文件名生成可用作 model id 的短名称。
 - 刷新显存估算、推荐、校验和命令预览。
 
 ### 5.2 目标模式与推荐
@@ -472,7 +459,7 @@ llama-config estimate --model model.gguf \
 - 传 `--alias qwen2.5-coder:7b` 后，客户端请求体写 `"model": "qwen2.5-coder:7b"` 即可。
 - 单模型模式下有些客户端不校验 `model` 字段，但规范做法是与 `/v1/models` 返回的 `id` 保持一致。
 
-本工具会自动填 `--alias`；Ollama blob 会尝试从 manifest 还原名称，找不到时退回文件名。
+本工具会自动填 `--alias`：按模型显示名或文件名生成短名称。
 
 启动后可这样验证：
 
@@ -499,7 +486,7 @@ curl http://127.0.0.1:18080/v1/models
 | ngl | 先看推荐值；估算约 4.5 + 1.92 + 0.22 ≈ 6.64 GB |
 | batch / ubatch | 1024 / 256 |
 
-这是“Ollama 默认（f16 KV + np=2 + 常驻）”容易 OOM 的典型场景。
+这是 f16 KV + np=2 + 常驻时的典型 OOM 场景，q8_0 KV 与单并发能显著压低显存。
 
 ### 场景 B：12 GB 显存，7B Q4_K_M，32k ctx
 
@@ -566,19 +553,7 @@ llama-config benchmark --model model.gguf \
 
 **保存报告** 输出的 JSON 包含配置摘要、模型 SHA256、冷启动标记、prompt 集与指标采样。
 
-### 8.3 Ollama 基线
-
-前提：
-
-1. Ollama 已启动。
-2. 目标模型已拉取，`ollama list` 能看到准确名称。
-3. `llama-config` 能访问 `127.0.0.1:11434`。
-
-在 GUI 中点击 **采集 Ollama 基线**，输入模型名（例如 `qwen2.5-coder:7b`）。采集内容包括 Ollama 版本、模型 digest、num_ctx、keep_alive、TTFT / tokens/s 和全局 GPU 显存峰值。
-
-> Ollama 的“典型默认”对比条是估算：f16 KV、np=2、常驻。真实对比以采集到的基线为准。
-
-### 8.4 历史库与校准
+### 8.3 历史库与校准
 
 - 默认路径：`~/.llama-config/history.sqlite3`
 - 记录：硬件指纹、模型指纹、参数、基准结果、llama.cpp 版本、时间、原始估算值
@@ -589,12 +564,12 @@ llama-config benchmark --model model.gguf \
   ```
 - 同一模型 / 硬件的实测样本会反哺估算器校准系数；校准后 `estimate` 的区间与置信度会更贴近实测。
 
-### 8.5 验收阈值
+### 8.4 验收阈值
 
 | 指标 | 阈值 |
 |---|---|
-| GPU 显存峰值 / RSS 峰值 | 降低 ≥ 20%，或同等内存下可跑更大 ctx/模型 |
-| 生成吞吐 | ≥ Ollama 默认的 95% |
+| GPU 显存峰值 / RSS 峰值 | 相对默认配置降低 ≥ 20%，或同等内存下可跑更大 ctx/模型 |
+| 生成吞吐 | 相对默认配置下降 ≤ 5% |
 | TTFT | 劣化 ≤ 10% |
 | 停止后资源释放 | GPU 显存与主要 RSS 回到基线 ±5% |
 
@@ -603,10 +578,6 @@ llama-config benchmark --model model.gguf \
 - q4_0 KV 的吞吐结果需要结合质量风险理解，不应单独作为“效率达标”的默认结论。
 - 显存峰值来自全局采样，可能包含其它进程。
 - 估算值与实测值有偏差时，以实测为准。
-
-### 8.6 导入历史基线
-
-GUI 中点击 **导入基线** 选择之前保存的 JSON，可在没有 Ollama 的机器上做离线对比。
 
 ---
 
@@ -685,11 +656,11 @@ host = "127.0.0.1"
 
 按下面顺序做，能避免把差异归因错：
 
-1. **同一 GGUF**：两个工具用同一个文件，记录 SHA256。
+1. **同一 GGUF**：每次实验用同一个文件，记录 SHA256。
 2. **同一硬件 / 驱动 / 后端**。
 3. **同一 ctx、同一并发数**。
 4. **同一采样参数**（温度、Top-P、重复惩罚、种子）。
-5. 记录 Ollama 版本与模型 digest。
+5. 记录 llama.cpp 版本。
 6. 冷启动与热启动分开统计。
 7. 不更换权重；KV q4_0 只作为显存极端受限时的备选。
 
@@ -703,9 +674,8 @@ estimate → recommend → audit（可选）→ benchmark
 GUI 流程：
 
 ```text
-选模型 → 应用省内存推荐 → 看估算 → 启动 → 运行基准
+选模型 → 应用省内存推荐 → 看估算与校验 → 启动 → 运行基准
 → 停止 → 确认显存释放
-→ 启动 Ollama → 采集基线 → 再采本工具 → 看对比表
 ```
 
 ---
@@ -730,7 +700,6 @@ GUI 流程：
 | `AI 审计：error` | HTTP 错误、超时、返回非 JSON | 检查端点与模型；确定性校验仍可用 |
 | `AI 端点不是 localhost` | 未加 `--allow-remote-ai` | 确认隐私后显式允许 |
 | `--strict-ai` 返回非零 | AI 报 `danger` | 查看 findings；确认后可去掉 `--strict-ai` |
-| Ollama 基线失败 | Ollama 未启动 / 模型名不对 | `ollama list` 确认名称；`ollama serve` |
 | 没有显存数据 | 无 NVIDIA / 未安装 `nvidia-smi` | 安装驱动或忽略显存字段 |
 | RSS 一直是 0 | 未安装 `psutil` | `pip install psutil` |
 | 预设解析失败 | 手工编辑 TOML 语法错误 | 修正文件；程序保留上一份内存配置 |
@@ -764,7 +733,6 @@ python -m unittest discover -s tests -v
 
 - 显存估算是**建议值**，不替代实测；不同后端、驱动、模型结构会有偏差。
 - Windows 无 `psutil` 时 RSS 采样为 0；GPU 显存采样依赖 `nvidia-smi`。
-- Ollama 基线对比条是“典型默认”估算（f16 KV、np=2、常驻），实际行为随 Ollama 版本变化。
 - 目标模式只更新推荐，不会自动应用；需要点击“一键应用推荐”。
 - “冷启动”勾选只标记结果并记录启动耗时；严格冷 / 热对比需要手动在启动前后分别采样。
 - 多 GPU 显存采样为所有 GPU 合计，估算按单卡计算；多卡场景请结合 `tensor-split` 和实测。
@@ -772,4 +740,4 @@ python -m unittest discover -s tests -v
 - AI 审计当前只在 CLI 提供，GUI 尚未集成。
 - 自动调参不承诺固定低延迟返回，按预算执行；候选硬上限为 50。
 - 仓库 CI 没有真实 GGUF 模型，历史性能验收需要在本地用目标模型和硬件运行基准。
-- 工具不修改模型权重，也不承诺引擎比 Ollama 更快；收益来自显式化的配置选择。
+- 工具不修改模型权重，也不承诺比默认配置更快；收益来自显式化的配置选择与实测验证。

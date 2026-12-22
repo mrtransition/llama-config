@@ -24,7 +24,6 @@ THEMES: dict[str, dict[str, str]] = {
         "muted2": "#6f7a8d",
         "accent": "#6ea8fe",
         "accent2": "#4f8ef7",
-        "violet": "#8b5cf6",
         "ok": "#34d399",
         "warn": "#fbbf24",
         "danger": "#f87171",
@@ -33,7 +32,6 @@ THEMES: dict[str, dict[str, str]] = {
         "danger_bg": "#251214",
         "accent_bg": "#101a2b",
         "track": "#0b0e14",
-        "ghost": "#3a1d22",
         "scrollbar": "#3e4a5f",
         "scrollbar_hover": "#5b6b85",
         "white": "#ffffff",
@@ -53,7 +51,6 @@ THEMES: dict[str, dict[str, str]] = {
         "muted2": "#6f7a8d",
         "accent": "#6ea8fe",
         "accent2": "#4f8ef7",
-        "violet": "#8b5cf6",
         "ok": "#34d399",
         "warn": "#fbbf24",
         "danger": "#f87171",
@@ -62,7 +59,6 @@ THEMES: dict[str, dict[str, str]] = {
         "danger_bg": "#251214",
         "accent_bg": "#101a2b",
         "track": "#0b0e14",
-        "ghost": "#3a1d22",
         "scrollbar": "#3e4a5f",
         "scrollbar_hover": "#5b6b85",
         "white": "#ffffff",
@@ -482,50 +478,13 @@ class ScrollFrame(tk.Frame):
 
 
 class Meter(tk.Canvas):
-    """显存条：支持上限刻线、Ollama ghost 叠加。"""
+    """显存条：支持上限刻线。"""
 
     def __init__(self, parent, height=10, bg="panel"):
         super().__init__(
             parent, height=height, bg=COLORS[bg], highlightthickness=0, bd=0
         )
         self._height = height
-        self.value = 0.0
-        self.limit = 0.0
-        self.ghost = 0.0
-        self.bind("<Configure>", lambda _e: self.redraw())
-
-    def set(self, value: float, limit: float, ghost: float = 0.0) -> None:
-        self.value = value
-        self.limit = limit
-        self.ghost = ghost
-        self.redraw()
-
-    def redraw(self) -> None:
-        self.delete("all")
-        width = max(self.winfo_width(), 10)
-        h = self._height
-        self.create_rectangle(0, 0, width, h, fill=COLORS["track"], outline="")
-        maximum = max(self.limit, self.value, self.ghost, 0.001)
-        if self.ghost:
-            gw = min(width, width * self.ghost / maximum)
-            self.create_rectangle(0, 0, gw, h, fill=COLORS["ghost"], outline="")
-        if self.value:
-            vw = min(width, width * self.value / maximum)
-            overflow = self.limit and self.value > self.limit
-            fill = COLORS["danger"] if overflow else COLORS["accent"]
-            self.create_rectangle(0, 0, vw, h, fill=fill, outline="")
-        if self.limit:
-            lx = min(width - 1, width * self.limit / maximum)
-            self.create_line(lx, 0, lx, h, fill=COLORS["danger"], dash=(2, 2))
-
-
-class CompareBar(tk.Canvas):
-    """单条对比条，红色虚线标出显存上限。"""
-
-    def __init__(self, parent, height=9, color=None):
-        super().__init__(parent, height=height, bg=COLORS["panel"], highlightthickness=0, bd=0)
-        self._h = height
-        self._color = color or COLORS["accent"]
         self.value = 0.0
         self.limit = 0.0
         self.bind("<Configure>", lambda _e: self.redraw())
@@ -538,12 +497,14 @@ class CompareBar(tk.Canvas):
     def redraw(self) -> None:
         self.delete("all")
         width = max(self.winfo_width(), 10)
-        h = self._h
-        maximum = max(self.value, self.limit, 0.001) * 1.08
+        h = self._height
         self.create_rectangle(0, 0, width, h, fill=COLORS["track"], outline="")
+        maximum = max(self.limit, self.value, 0.001)
         if self.value:
-            w = min(width - 1, width * self.value / maximum)
-            self.create_rectangle(0, 0, w, h, fill=self._color, outline="")
+            vw = min(width, width * self.value / maximum)
+            overflow = self.limit and self.value > self.limit
+            fill = COLORS["danger"] if overflow else COLORS["accent"]
+            self.create_rectangle(0, 0, vw, h, fill=fill, outline="")
         if self.limit:
-            x = min(width - 1, width * self.limit / maximum)
-            self.create_line(x, 0, x, h, fill=COLORS["danger"], dash=(2, 2))
+            lx = min(width - 1, width * self.limit / maximum)
+            self.create_line(lx, 0, lx, h, fill=COLORS["danger"], dash=(2, 2))

@@ -118,7 +118,7 @@ def build_config(args: argparse.Namespace, model: ModelInfo) -> LaunchConfig:
     config.model_path = model.path
     config.model_name = model.display_name
     if not config.alias:
-        from .core.ollama_local import suggest_alias
+        from .core.naming import suggest_alias
 
         config.alias = suggest_alias(model.path, model.display_name)
 

@@ -7,14 +7,13 @@ import os
 from dataclasses import dataclass, field
 from typing import Any
 
-from .benchmark import BenchmarkHarness, BenchmarkResult, OllamaBaselineRecorder
+from .benchmark import BenchmarkHarness, BenchmarkResult
 from .command import CommandBuilder
 from .config import (
     EstimateResult,
     HardwareProfile,
     LaunchConfig,
     ModelInfo,
-    OllamaBaselineEstimate,
     PolicyRecommendation,
     ValidationResult,
 )
@@ -24,7 +23,7 @@ from .guard import ResourceGuard
 from .hardware import HardwareDetector
 from .help_parser import HelpParser
 from .history import ModelHistory
-from .ollama_local import suggest_alias
+from .naming import suggest_alias
 from .policy import MemoryPolicyEngine
 from .presets import Preset, PresetStore
 from .process import ProcessManager
@@ -37,11 +36,9 @@ class AppState:
     model: ModelInfo
     hardware: HardwareProfile
     estimate: EstimateResult
-    ollama: OllamaBaselineEstimate
     validation: ValidationResult
     recommendation: PolicyRecommendation
     preview: str
-    savings_pct: float = 0.0
     supported_flags: set[str] | None = None
     value_flags: set[str] | None = None
     notes: list[str] = field(default_factory=list)
@@ -71,10 +68,8 @@ class AppService:
         self.guard = ResourceGuard()
         self.process = ProcessManager()
         self.benchmark = BenchmarkHarness()
-        self.ollama = OllamaBaselineRecorder()
         self.help = HelpParser(server_path)
         self.last_benchmark: BenchmarkResult | None = None
-        self.ollama_baseline: BenchmarkResult | None = None
         self.supported_flags: set[str] | None = None
         self.value_flags: set[str] | None = None
 
@@ -134,11 +129,8 @@ class AppService:
     # ------------------------------------------------------------------
     def evaluate(self, goal: str = "memory") -> AppState:
         est = self.estimator.estimate(self.model, self.config, self.hardware)
-        ollama = self.estimator.ollama_baseline(
-            self.model, self.config.ctx_size, self.hardware
-        )
         validation = self.validator.validate(
-            self.model, self.config, self.hardware, est, ollama,
+            self.model, self.config, self.hardware, est,
             supported_flags=self.supported_flags,
         )
         rec = self.policy.recommend(self.model, self.hardware, self.config, goal=goal)
@@ -147,17 +139,14 @@ class AppService:
             supported_flags=self.supported_flags,
             value_flags=self.value_flags,
         )
-        savings = self.estimator.savings_pct(ollama.gpu_total_gb, est.gpu_total_gb)
         return AppState(
             config=self.config,
             model=self.model,
             hardware=self.hardware,
             estimate=est,
-            ollama=ollama,
             validation=validation,
             recommendation=rec,
             preview=preview,
-            savings_pct=savings,
             supported_flags=self.supported_flags,
             value_flags=self.value_flags,
             notes=est.notes,
@@ -221,22 +210,3 @@ class AppService:
         )
         self.last_benchmark = result
         return result
-
-    def run_ollama_baseline(self, model_name: str, *, progress=None) -> BenchmarkResult:
-        result = self.ollama.record(
-            model_name,
-            max_tokens=128,
-            num_ctx=self.config.ctx_size,
-            progress=progress,
-        )
-        self.ollama_baseline = result
-        return result
-
-    def comparison(self):
-        if not self.last_benchmark or not self.ollama_baseline:
-            return None
-        if self.last_benchmark.metrics.error or self.ollama_baseline.metrics.error:
-            return None
-        return self.benchmark.compare_with_baseline(
-            self.last_benchmark, self.ollama_baseline
-        )

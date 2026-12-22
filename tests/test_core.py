@@ -33,7 +33,7 @@ from llama_config.core.gguf import read_gguf
 from llama_config.core.guard import ResourceGuard, port_in_use
 from llama_config.core.help_parser import HelpParser
 from llama_config.core.history import ModelHistory
-from llama_config.core.ollama_local import name_for_blob, sanitize_alias, suggest_alias
+from llama_config.core.naming import sanitize_alias, suggest_alias
 from llama_config.core.policy import MemoryPolicyEngine
 from llama_config.core.presets import PresetStore
 from llama_config.core.process import ProcessManager
@@ -178,11 +178,6 @@ class EstimatorTests(unittest.TestCase):
                 sample_model(), base_config(ngl=ngl), sample_hw()
             )
             self.assertLessEqual(candidate.gpu_total_gb, 12 * 0.92 + 1e-6)
-
-    def test_ollama_baseline_uses_double_slot(self):
-        baseline = self.est.ollama_baseline(sample_model(), 32768, sample_hw())
-        self.assertEqual(baseline.parallel, 2)
-        self.assertAlmostEqual(baseline.kv_total_gb, 32 * 0.12 * 2, places=3)
 
 
 class PolicyTests(unittest.TestCase):
@@ -499,31 +494,17 @@ class ModelHistoryTests(unittest.TestCase):
             self.assertEqual(history.existing(), [str(real)])
 
 
-class OllamaLocalTests(unittest.TestCase):
-    def test_name_for_blob_reads_manifest(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            digest = "a" * 64
-            blob = root / "models" / "blobs" / f"sha256-{digest}"
-            blob.parent.mkdir(parents=True)
-            blob.write_bytes(b"")
-            manifest = (
-                root / "models" / "manifests" / "registry.ollama.ai"
-                / "library" / "qwen2.5-coder" / "7b"
-            )
-            manifest.parent.mkdir(parents=True)
-            manifest.write_text(
-                json.dumps({"layers": [{
-                    "digest": "sha256:" + digest,
-                    "mediaType": "application/vnd.ollama.image.model",
-                }]}),
-                encoding="utf-8",
-            )
-            self.assertEqual(name_for_blob(str(blob)), "qwen2.5-coder:7b")
-            self.assertEqual(suggest_alias(str(blob), "ignored"), "qwen2.5-coder:7b")
+class AliasTests(unittest.TestCase):
+    def test_suggest_alias_prefers_display_name(self):
+        self.assertEqual(
+            suggest_alias("C:/models/a.gguf", "Qwen 2.5 Coder.Q4_K_M.gguf"),
+            "Qwen-2.5-Coder.Q4_K_M",
+        )
+
+    def test_suggest_alias_falls_back_to_filename(self):
+        self.assertEqual(suggest_alias("C:/models/qwen-7b.gguf", ""), "qwen-7b")
 
     def test_non_blob_path_falls_back_to_filename(self):
-        self.assertIsNone(name_for_blob("C:/models/a.gguf"))
         self.assertEqual(
             sanitize_alias("Qwen 2.5 Coder.Q4_K_M.gguf", "x"),
             "Qwen-2.5-Coder.Q4_K_M",
@@ -729,25 +710,8 @@ class BenchmarkTests(unittest.TestCase):
         return BenchmarkResult(
             metrics=BenchmarkMetrics(label=label, ttft_ms=ttft, tokens_per_second=tps,
                                      gpu_peak_gb=vram),
-            ollama_version="0.32.1",
             model_sha256="a" * 64,
         )
-
-    def test_compare_marks_targets(self):
-        mine = self._result("mine", ttft=380, tps=39, vram=7.4)
-        base = self._result("ollama", ttft=420, tps=37, vram=10.2)
-        report = BenchmarkHarness().compare_with_baseline(mine, base)
-        self.assertEqual(len(report.rows), 5)
-        self.assertIn("显存达标", report.verdict)
-        self.assertIn("吞吐达标", report.verdict)
-        self.assertIn("TTFT 达标", report.verdict)
-        self.assertTrue(any("Ollama 版本" in note for note in report.notes))
-
-    def test_compare_flags_throughput_loss(self):
-        mine = self._result("mine", ttft=380, tps=20, vram=7.4)
-        base = self._result("ollama", ttft=420, tps=37, vram=10.2)
-        report = BenchmarkHarness().compare_with_baseline(mine, base)
-        self.assertIn("吞吐未达标", report.verdict)
 
     def test_save_and_load_report(self):
         original = self._result("mine", ttft=380, tps=39, vram=7.4)
@@ -756,7 +720,6 @@ class BenchmarkTests(unittest.TestCase):
             save_result(original, str(path))
             loaded = load_result(str(path))
         self.assertEqual(loaded.metrics.ttft_ms, 380)
-        self.assertEqual(loaded.ollama_version, "0.32.1")
         self.assertEqual(loaded.model_sha256, "a" * 64)
 
 

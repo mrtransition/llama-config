@@ -69,7 +69,6 @@
   .hw-row span{color:var(--muted);}
   .meter{height:8px;border-radius:999px;background:#0b0e14;border:1px solid var(--border);overflow:hidden;margin:8px 0 6px;position:relative;}
   .meter > div{height:100%;width:0%;border-radius:999px;background:linear-gradient(90deg,#34d399,#6ea8fe);transition:width .25s ease,background .25s ease;}
-  .meter .ghost{position:absolute;top:0;left:0;height:100%;background:rgba(248,113,113,.28);border-right:1px dashed rgba(248,113,113,.7);transition:width .25s ease;}
   .hw-meta{display:flex;justify-content:space-between;color:var(--muted);font-size:11px;gap:10px;}
   .model-meta{color:var(--muted);font-size:11px;line-height:1.6;margin-top:8px;border-top:1px dashed var(--border);padding-top:8px;}
   .est-grid{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:10px;}
@@ -83,18 +82,6 @@
   .rec-line{margin-top:10px;background:rgba(110,168,254,.07);border:1px solid rgba(110,168,254,.22);border-radius:9px;padding:8px 10px;font-size:11px;color:#cfe0ff;line-height:1.55;}
   .rec-line b{color:#fff;}
   .rec-line.ok{background:rgba(52,211,153,.07);border-color:rgba(52,211,153,.25);color:#a7f3d0;}
-  .compare-row{margin:10px 0;}
-  .compare-head{display:flex;justify-content:space-between;font-size:11px;margin-bottom:4px;}
-  .compare-head .name{color:var(--muted);}
-  .compare-head .val{font-variant-numeric:tabular-nums;color:#cdd6e4;}
-  .bar{height:9px;border-radius:999px;background:#0b0e14;border:1px solid var(--border);overflow:hidden;position:relative;}
-  .bar > div{height:100%;width:0%;border-radius:999px;transition:width .25s ease;}
-  .bar .ollama{background:linear-gradient(90deg,#7c5cff,#c084fc);}
-  .bar .mine{background:linear-gradient(90deg,#34d399,#6ea8fe);}
-  .bar .limit{position:absolute;top:0;bottom:0;border-right:1px dashed rgba(248,113,113,.9);}
-  .save-pill{display:inline-flex;align-items:center;gap:6px;border-radius:999px;padding:5px 10px;font-size:11px;font-weight:700;background:rgba(52,211,153,.12);color:#7ef0c0;border:1px solid rgba(52,211,153,.35);}
-  .save-pill.warn{background:rgba(251,191,36,.12);color:#fde68a;border-color:rgba(251,191,36,.35);}
-  .save-pill.danger{background:rgba(248,113,113,.12);color:#fca5a5;border-color:rgba(248,113,113,.35);}
   .warnings{display:flex;flex-direction:column;gap:7px;}
   .warn-item{border-left:3px solid var(--border);background:#0f131a;border-radius:8px;padding:8px 10px;font-size:11px;line-height:1.55;color:#c9d2df;}
   .warn-item.warn{border-left-color:var(--warn);background:rgba(251,191,36,.06);color:#fde68a;}
@@ -104,15 +91,11 @@
   .actions{display:flex;gap:8px;margin-top:10px;flex-wrap:wrap;}
   .release-line{margin-top:8px;font-size:11px;color:#a7f3d0;display:none;align-items:center;gap:6px;}
   .release-line.show{display:flex;}
-  .bench-grid{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:8px;}
+  .bench-grid{display:grid;grid-template-columns:1fr;gap:10px;margin-top:8px;}
   .bench-col{background:#0f131a;border:1px solid var(--border);border-radius:10px;padding:9px;}
   .bench-col .who{font-size:10px;color:var(--muted);margin-bottom:6px;display:flex;justify-content:space-between;}
   .bench-col .kpi{display:flex;justify-content:space-between;font-size:11px;margin:4px 0;color:#cdd6e4;font-variant-numeric:tabular-nums;}
   .bench-col.mine{border-color:rgba(52,211,153,.35);}
-  .bench-col.ollama{border-color:rgba(124,92,255,.35);}
-  .delta{font-size:10px;padding:1px 5px;border-radius:999px;margin-left:4px;}
-  .delta.good{background:rgba(52,211,153,.15);color:#7ef0c0;}
-  .delta.bad{background:rgba(248,113,113,.15);color:#fca5a5;}
   .toast{position:fixed;right:18px;bottom:18px;background:#1c2433;border:1px solid #3a465a;color:#e7ecf3;padding:10px 13px;border-radius:10px;font-size:12px;box-shadow:0 12px 30px rgba(0,0,0,.35);opacity:0;transform:translateY(8px);transition:.2s;pointer-events:none;z-index:99;max-width:360px;}
   .toast.show{opacity:1;transform:translateY(0);}
   @media (max-width:1000px){.layout{grid-template-columns:1fr;}.topbar{align-items:flex-start;flex-direction:column;}.top-actions{justify-content:flex-start;}}
@@ -197,7 +180,7 @@
             <option value="2">2 · 每槽复制一份 KV</option>
             <option value="4">4 · 显存占用显著上升</option>
           </select>
-          <div class="hint">Ollama 默认可能启用多槽位，导致 KV 倍增。</div>
+          <div class="hint">每增加一个槽位都会复制一份 KV cache，显存随之成倍增长。</div>
         </div>
 
         <div class="check-field hl" style="grid-column:1 / -1;">
@@ -307,7 +290,6 @@
       </div>
       <div class="meter" style="margin-top:10px;">
         <div id="vramBar"></div>
-        <div class="ghost" id="ollamaGhost" style="display:none;"></div>
       </div>
       <div class="hw-meta"><span id="vramText">0 GB / 12 GB</span><span id="vramPct">0%</span></div>
       <div class="est-grid">
@@ -325,23 +307,6 @@
       <div class="actions" style="margin-top:8px;">
         <button class="btn small" id="applyPolicyBtn">一键应用推荐</button>
       </div>
-    </div>
-
-    <div class="card">
-      <div class="card-title">对比 Ollama 默认 <span class="muted">同模型 / 同 ctx / 典型默认</span></div>
-      <div class="compare-row">
-        <div class="compare-head"><span class="name">Ollama 典型（f16 KV · np=2 · 常驻）</span><span class="val" id="ollamaVal">—</span></div>
-        <div class="bar"><div class="ollama" id="ollamaBar"></div><div class="limit" id="limitMark"></div></div>
-      </div>
-      <div class="compare-row">
-        <div class="compare-head"><span class="name">本工具当前配置</span><span class="val" id="mineVal">—</span></div>
-        <div class="bar"><div class="mine" id="mineBar"></div><div class="limit" id="limitMark2"></div></div>
-      </div>
-      <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;margin-top:8px;">
-        <span style="color:var(--muted);font-size:11px;">显存节省</span>
-        <span class="save-pill" id="savePill">—</span>
-      </div>
-      <div class="hint" style="margin-top:8px;color:#6f7a8d;font-size:11px;line-height:1.5;" id="compareHint"></div>
     </div>
 
     <div class="card">
@@ -364,21 +329,15 @@
 
     <div class="card">
       <div class="card-title">
-        基准对比
+        基准结果
         <button class="btn small" id="benchBtn">运行基准</button>
       </div>
       <div class="bench-grid">
         <div class="bench-col mine">
-          <div class="who"><span>本工具</span><span id="mineTag">当前配置</span></div>
+          <div class="who"><span>当前配置</span><span id="mineTag">llama-server</span></div>
           <div class="kpi"><span>TTFT</span><span id="mineTtft">—</span></div>
           <div class="kpi"><span>tokens/s</span><span id="mineTps">—</span></div>
           <div class="kpi"><span>显存峰值</span><span id="mineVram">—</span></div>
-        </div>
-        <div class="bench-col ollama">
-          <div class="who"><span>Ollama 默认</span><span>基线</span></div>
-          <div class="kpi"><span>TTFT</span><span id="ollamaTtft">—</span></div>
-          <div class="kpi"><span>tokens/s</span><span id="ollamaTps">—</span></div>
-          <div class="kpi"><span>显存峰值</span><span id="ollamaVram">—</span></div>
         </div>
       </div>
       <div class="hint" style="margin-top:8px;color:#6f7a8d;font-size:11px;line-height:1.5;" id="benchHint">
@@ -445,14 +404,6 @@
     return { ratio, kvTotal, weightGpu, kvGpu, gpuTotal, cpuWeight, overhead };
   }
 
-  // Ollama 典型默认：f16 KV、np=2、全 GPU
-  function calcOllamaBaseline(m, ctx) {
-    const np = 2;
-    const kvTotal = (ctx / 1024) * m.kvPer1k * 1.0 * np;
-    const gpuTotal = m.weightGB + kvTotal + 0.35;
-    return { np, kvTotal, gpuTotal };
-  }
-
   function applyPreset(key) {
     const p = presets[key]; if (!p) return;
     $('modelSelect').value = p.model;
@@ -495,7 +446,7 @@
     update();
   }
 
-  function buildWarnings(m, ctx, nglRaw, est, ollama, sampling, kv, np, flash) {
+  function buildWarnings(m, ctx, nglRaw, est, sampling, kv, np, flash) {
     const warns = [];
     if (ctx > m.ctxMax) warns.push({ type: 'danger', text: `上下文 ${ctx} 超过模型训练上限 ${m.ctxMax}，可能质量下降或异常。` });
     if (nglRaw > m.layers) warns.push({ type: 'warn', text: `-ngl ${nglRaw} 超过模型总层数 ${m.layers}，超出部分无效。` });
@@ -504,7 +455,6 @@
     if (kv === 'q4_0') warns.push({ type: 'warn', text: 'KV q4_0 可显著省显存，但输出质量可能明显变化；仅建议极端显存受限时使用。' });
     if (est.gpuTotal > VRAM) warns.push({ type: 'warn', text: `本工具估算 ${est.gpuTotal.toFixed(2)} GB 超过 ${VRAM} GB，将触发部分层 CPU 卸载，速度下降。` });
     if (np > 1) warns.push({ type: 'warn', text: `并发槽位 -np ${np} 会使 KV cache 成倍增长，与省内存目标冲突。` });
-    if (ollama.gpuTotal > VRAM) warns.push({ type: 'ok', text: `对比：Ollama 典型默认估算 ${ollama.gpuTotal.toFixed(2)} GB 已超过 ${VRAM} GB，会 OOM 或自动降级 ctx；本配置可运行。` });
     if (m.weightGB > VRAM + RAM * 0.8) warns.push({ type: 'danger', text: '模型权重接近可用内存上限，建议换更小量化或降低上下文。' });
     return warns;
   }
@@ -563,7 +513,6 @@
       : 'q4_0：KV 约 1/4，质量可能明显变化。';
 
     const est = calcEstimate(m, ctx, nglRaw, kv, flash, np);
-    const ollama = calcOllamaBaseline(m, ctx);
 
     // 状态
     let status = 'FULL_GPU';
@@ -573,16 +522,11 @@
     badge.textContent = status;
     badge.className = 'badge ' + status.toLowerCase().replace('_', '-');
 
-    // VRAM 条 + Ollama ghost
+    // VRAM 条
     const pct = Math.min(100, (est.gpuTotal / VRAM) * 100);
     const bar = $('vramBar');
     bar.style.width = pct + '%';
     bar.style.background = est.gpuTotal > VRAM ? 'linear-gradient(90deg,#fbbf24,#f87171)' : 'linear-gradient(90deg,#34d399,#6ea8fe)';
-    const ghost = $('ollamaGhost');
-    if (ollama.gpuTotal > 0) {
-      ghost.style.display = 'block';
-      ghost.style.width = Math.min(100, (ollama.gpuTotal / VRAM) * 100) + '%';
-    } else { ghost.style.display = 'none'; }
     $('vramText').textContent = `${est.gpuTotal.toFixed(2)} GB / ${VRAM} GB`;
     $('vramPct').textContent = Math.round(pct) + '%';
 
@@ -633,44 +577,8 @@
     $('policyLine').innerHTML = policyText;
     $('applyPolicyBtn').dataset.policy = JSON.stringify(policy);
 
-    // 对比 Ollama
-    const ollamaVal = ollama.gpuTotal;
-    const mineVal = est.gpuTotal;
-    const maxBar = Math.max(ollamaVal, mineVal, VRAM) * 1.1;
-    $('ollamaVal').textContent = `${ollamaVal.toFixed(2)} GB` + (ollamaVal > VRAM ? ' · 超限' : '');
-    $('mineVal').textContent = `${mineVal.toFixed(2)} GB` + (mineVal > VRAM ? ' · 超限' : '');
-    $('ollamaBar').style.width = (ollamaVal / maxBar * 100) + '%';
-    $('mineBar').style.width = (mineVal / maxBar * 100) + '%';
-    const limitPct = (VRAM / maxBar * 100) + '%';
-    $('limitMark').style.left = limitPct;
-    $('limitMark2').style.left = limitPct;
-
-    const savePct = ollamaVal > 0 ? ((ollamaVal - mineVal) / ollamaVal * 100) : 0;
-    const pill = $('savePill');
-    if (savePct > 0) {
-      pill.className = 'save-pill';
-      pill.textContent = `节省 ${savePct.toFixed(1)}%`;
-    } else if (savePct > -5) {
-      pill.className = 'save-pill warn';
-      pill.textContent = `持平 / 略高 ${Math.abs(savePct).toFixed(1)}%`;
-    } else {
-      pill.className = 'save-pill danger';
-      pill.textContent = `高于基线 ${Math.abs(savePct).toFixed(1)}%`;
-    }
-
-    const hint = $('compareHint');
-    if (ollamaVal > VRAM && mineVal <= VRAM) {
-      hint.innerHTML = `Ollama 典型默认在 12 GB 显存下会 <b>OOM 或自动降级 ctx</b>；本配置可运行 ${ctx} 上下文，属于内存受限场景的可用方案。`;
-    } else if (savePct >= 20) {
-      hint.innerHTML = `同条件、同 ctx 下，本配置显存峰值更低，主要来自 KV 量化与单并发。`;
-    } else if (savePct > 0) {
-      hint.innerHTML = `显存略低；可考虑进一步开启 q8_0 KV 或降低并发槽位。`;
-    } else {
-      hint.innerHTML = `当前配置显存不低于 Ollama 典型默认；建议检查 KV 精度、并发槽位与 Flash Attention。`;
-    }
-
     // 校验
-    const warns = buildWarnings(m, ctx, nglRaw, est, ollama, sampling, kv, np, flash);
+    const warns = buildWarnings(m, ctx, nglRaw, est, sampling, kv, np, flash);
     $('warnings').innerHTML = warns.length
       ? warns.map(w => `<div class="warn-item ${w.type}">${w.text}</div>`).join('')
       : '<div class="warn-item ok">✓ 未发现参数冲突，可以启动。</div>';
@@ -682,7 +590,6 @@
     benchDone = false;
     $('benchHint').textContent = '点击“运行基准”模拟采集。真实实现固定 prompt 集、生成长度与种子。';
     $('mineTtft').textContent = '—'; $('mineTps').textContent = '—'; $('mineVram').textContent = '—';
-    $('ollamaTtft').textContent = '—'; $('ollamaTps').textContent = '—'; $('ollamaVram').textContent = '—';
   }
 
   function runBench() {
@@ -693,7 +600,6 @@
     const np = Number($('npSelect').value) || 1;
     const flash = $('flash').checked;
     const est = calcEstimate(m, ctx, ngl, kv, flash, np);
-    const ollama = calcOllamaBaseline(m, ctx);
 
     // 模拟指标
     const ctxFactor = 1 + (ctx / 1024) * 0.004;
@@ -703,25 +609,11 @@
     const mineTps = Math.round(40 * (kv === 'f16' ? 1.0 : kv === 'q8_0' ? 0.99 : 0.95) * (np > 1 ? 0.98 : 1.0));
     const mineVram = est.gpuTotal;
 
-    const ollamaTtft = Math.round(420 * ctxFactor);
-    const ollamaTps = Math.round(37);
-    const ollamaVram = ollama.gpuTotal;
+    $('mineTtft').textContent = mineTtft + ' ms';
+    $('mineTps').textContent = mineTps + ' tok/s';
+    $('mineVram').textContent = mineVram.toFixed(2) + ' GB';
 
-    const delta = (a, b) => {
-      const d = ((a - b) / b) * 100;
-      const good = d <= 0 ? true : false;
-      return `<span class="delta ${good ? 'good' : 'bad'}">${d > 0 ? '+' : ''}${d.toFixed(1)}%</span>`;
-    };
-
-    $('mineTtft').innerHTML = mineTtft + ' ms' + delta(mineTtft, ollamaTtft);
-    $('mineTps').innerHTML = mineTps + delta(mineTps, ollamaTps);
-    $('mineVram').innerHTML = mineVram.toFixed(2) + ' GB' + delta(mineVram, ollamaVram);
-    $('ollamaTtft').textContent = ollamaTtft + ' ms';
-    $('ollamaTps').textContent = ollamaTps + ' tok/s';
-    $('ollamaVram').textContent = ollamaVram.toFixed(2) + ' GB';
-
-    const savePct = ((ollamaVram - mineVram) / ollamaVram * 100);
-    $('benchHint').innerHTML = `同模型 / 同 ctx / 同生成长度模拟结果：显存 ${savePct >= 0 ? '节省 ' + savePct.toFixed(1) + '%' : '高于基线 ' + Math.abs(savePct).toFixed(1) + '%'}，TTFT ${mineTtft <= ollamaTtft ? '不劣化' : '略劣化'}，吞吐 ${mineTps >= ollamaTps * 0.95 ? '达标' : '偏低'}。`;
+    $('benchHint').textContent = `同模型 / 同 ctx / 同生成长度模拟结果：TTFT ${mineTtft} ms，吞吐 ${mineTps} tok/s，显存峰值 ${mineVram.toFixed(2)} GB。`;
     benchDone = true;
   }
 

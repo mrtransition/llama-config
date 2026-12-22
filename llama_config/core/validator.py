@@ -12,7 +12,6 @@ from .config import (
     HardwareProfile,
     LaunchConfig,
     ModelInfo,
-    OllamaBaselineEstimate,
     ValidationResult,
 )
 
@@ -24,7 +23,6 @@ class Validator:
         config: LaunchConfig,
         hw: HardwareProfile,
         est: EstimateResult,
-        ollama: OllamaBaselineEstimate | None = None,
         supported_flags: set[str] | None = None,
     ) -> ValidationResult:
         items: list[CheckItem] = []
@@ -201,15 +199,6 @@ class Validator:
                 CheckLevel.WARN,
                 "port-privileged",
                 f"端口 {config.port} 属于系统保留端口，普通用户可能无权限监听。",
-            )
-
-        # --- 与 Ollama 基线的机会提示 ---
-        if ollama and ollama.exceeds_vram and est.fits:
-            add(
-                CheckLevel.OK,
-                "ollama-oom-opportunity",
-                f"Ollama 典型默认估算 {ollama.gpu_total_gb:.2f} GB 已超过显存，"
-                f"会 OOM 或自动降级 ctx；本配置可运行。",
             )
 
         # --- --help 能力校验 ---

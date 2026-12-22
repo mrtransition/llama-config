@@ -19,7 +19,6 @@ from .config import (
     HardwareProfile,
     LaunchConfig,
     ModelInfo,
-    OllamaBaselineEstimate,
 )
 
 KV_FACTORS: dict[str, float] = {
@@ -234,25 +233,3 @@ class VramEstimator:
         if model.ctx_max:
             max_ctx = min(max_ctx, model.ctx_max)
         return max(max_ctx, 0)
-
-    def ollama_baseline(
-        self, model: ModelInfo, ctx: int, hw: HardwareProfile
-    ) -> OllamaBaselineEstimate:
-        """Ollama 典型默认：f16 KV、np=2、全量 GPU。"""
-
-        parallel = 2
-        kv_total = (max(ctx, 0) / 1024.0) * model.kv_per_1k_gb * 1.0 * parallel
-        gpu_total = model.weight_gb + kv_total + NO_FLASH_OVERHEAD_GB
-        return OllamaBaselineEstimate(
-            ctx=ctx,
-            parallel=parallel,
-            kv_total_gb=round(kv_total, 3),
-            gpu_total_gb=round(gpu_total, 3),
-            exceeds_vram=bool(hw.vram_gb) and gpu_total > hw.vram_gb,
-        )
-
-    @staticmethod
-    def savings_pct(baseline_gb: float, mine_gb: float) -> float:
-        if baseline_gb <= 0:
-            return 0.0
-        return (baseline_gb - mine_gb) / baseline_gb * 100.0
